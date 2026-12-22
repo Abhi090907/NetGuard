@@ -1,0 +1,46 @@
+# --- secrets & environment -------------------------------------------------
+.env
+.env.*
+!.env.example
+
+# --- python ----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# --- databases -------------------------------------------------------------
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+postgres_data/
+
+# --- node / frontend -------------------------------------------------------
+node_modules/
+dist/
+dist-ssr/
+*.local
+.vite/
+
+# --- logs ------------------------------------------------------------------
+*.log
+logs/
+
+# --- ide / os --------------------------------------------------------------
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# --- local scratch ---------------------------------------------------------
+*.tmp
+scratch/
