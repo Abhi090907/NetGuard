@@ -1,0 +1,56 @@
+{
+  "description": "Synthetic home network used by DISCOVERY_MODE=simulated. These are invented addresses and MACs; they are not observations of any real network.",
+  "warnings": [
+    "this fixture is fabricated test data and must never be presented as a live scan"
+  ],
+  "hosts": [
+    {
+      "ip_address": "192.168.1.1",
+      "mac_address": "a4:2b:b0:11:22:33",
+      "hostname": "router.lan",
+      "vendor": "TP-Link",
+      "is_gateway": true,
+      "device_kind": "router",
+      "open_ports": [80, 443]
+    },
+    {
+      "ip_address": "192.168.1.24",
+      "mac_address": "3c:22:fb:aa:bb:cc",
+      "hostname": "study-laptop",
+      "vendor": "Apple",
+      "device_kind": "computer",
+      "open_ports": [22]
+    },
+    {
+      "ip_address": "192.168.1.31",
+      "mac_address": "d8:3a:dd:12:34:56",
+      "hostname": "phone-abhi",
+      "vendor": "Apple",
+      "device_kind": "phone",
+      "open_ports": []
+    },
+    {
+      "ip_address": "192.168.1.42",
+      "mac_address": "44:07:0b:fe:dc:ba",
+      "hostname": "echo-bedroom",
+      "vendor": "Amazon",
+      "device_kind": "smart_speaker",
+      "open_ports": [4070]
+    },
+    {
+      "ip_address": "192.168.1.57",
+      "mac_address": null,
+      "hostname": null,
+      "vendor": null,
+      "open_ports": []
+    },
+    {
+      "ip_address": "192.168.1.88",
+      "mac_address": "b8:27:eb:00:11:22",
+      "hostname": "homeassistant",
+      "vendor": "Raspberry Pi Foundation",
+      "device_kind": "iot",
+      "open_ports": [22, 8123]
+    }
+  ]
+}

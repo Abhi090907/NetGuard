@@ -46,3 +46,8 @@ select = ["E", "F", "I", "UP", "B"]
 # Quoted forward references are required in the models: Device/Event/Metric
 # reference each other and importing them at runtime would be circular.
 ignore = ["UP037"]
+
+[tool.ruff.lint.per-file-ignores]
+# FastAPI's dependency injection is expressed through call-in-default; B008
+# flags the framework's core idiom, not a bug.
+"app/api/routes/*.py" = ["B008"]

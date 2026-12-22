@@ -6,20 +6,29 @@ the bounds.
 
 ## 1. Scope: what may be observed
 
-Discovery refuses to run unless `NETWORK_CIDR` is set to a **private** range
-(`RFC1918`). Public ranges are rejected at configuration validation time, so a typo
-cannot turn the scanner outward.
+Discovery refuses to run in `live` mode unless `NETWORK_CIDR` is set to a **private**
+range (RFC1918). Public ranges are rejected at configuration validation time, so a typo
+cannot turn the scanner outward, and a range larger than `DISCOVERY_MAX_HOSTS` is refused
+before the scan starts.
 
-`DISCOVERY_ENABLED=false` and an empty `NETWORK_CIDR` are the defaults. The application
-logs a warning at startup rather than silently scanning whatever it can reach — a machine
-on a corporate LAN must not begin probing that LAN because a default was permissive.
+`DISCOVERY_MODE=disabled` and an empty `NETWORK_CIDR` are the defaults. The application
+logs the blocker at startup rather than silently scanning whatever it can reach — a
+machine on a corporate LAN must not begin probing that LAN because a default was
+permissive.
 
-This is enforced in three places:
+This is enforced in four places:
 
 1. `Settings._validate_cidr` rejects public and malformed ranges.
-2. `Settings.discovery_ready` is false when no CIDR is configured.
-3. Discovery endpoints will return `409 Conflict` when `discovery_ready` is false
-   (Phase 2).
+2. `Settings.discovery_blocker` is non-null when discovery is disabled or when `live` mode
+   has no CIDR.
+3. `build_scanner` raises `DiscoveryDisabledError` instead of returning a scanner, so
+   there is no code path that scans while unauthorised.
+4. `POST /discovery/scan` returns `409 Conflict` with the reason, and scanners run with an
+   argv list (`shell=False`), so no interpolated string reaches a shell.
+
+`simulated` mode exists so the pipeline can be exercised without any observation at all:
+it reads a JSON fixture and performs zero network I/O. Its results are marked
+`simulated: true` in the API response and in every stored event.
 
 ## 2. Network surface
 

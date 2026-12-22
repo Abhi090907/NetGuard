@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<?xml-stylesheet href="file:///usr/share/nmap/nmap.xsl" type="text/xsl"?>
+<!--
+  SYNTHETIC FIXTURE for parser tests.
+  Addresses, MACs and hostnames are invented. This is not output captured from
+  any real network, and must never be treated as an observation.
+-->
+<nmaprun scanner="nmap" args="nmap -sn -oX - 192.168.1.0/24" start="1710000000" startstr="Sat Mar  9 12:00:00 2024" version="7.80" xmloutputversion="1.05">
+  <scaninfo type="arp" protocol="arp" numservices="" services=""/>
+  <verbose level="0"/>
+  <debugging level="0"/>
+
+  <host starttime="1710000001" endtime="1710000002">
+    <status state="up" reason="arp-response" reason_ttl="0"/>
+    <address addr="192.168.1.1" addrtype="ipv4"/>
+    <address addr="A4:2B:B0:11:22:33" addrtype="mac" vendor="TP-Link"/>
+    <hostnames>
+      <hostname name="router.lan" type="PTR"/>
+    </hostnames>
+    <ports>
+      <port protocol="tcp" portid="80">
+        <state state="open" reason="syn-ack" reason_ttl="0"/>
+        <service name="http" method="table" conf="3"/>
+      </port>
+      <port protocol="tcp" portid="443">
+        <state state="open" reason="syn-ack" reason_ttl="0"/>
+        <service name="https" method="table" conf="3"/>
+      </port>
+      <port protocol="tcp" portid="8080">
+        <state state="closed" reason="reset" reason_ttl="0"/>
+        <service name="http-proxy" method="table" conf="3"/>
+      </port>
+    </ports>
+  </host>
+
+  <host starttime="1710000003" endtime="1710000004">
+    <status state="up" reason="arp-response" reason_ttl="0"/>
+    <address addr="192.168.1.24" addrtype="ipv4"/>
+    <address addr="3C:22:FB:AA:BB:CC" addrtype="mac" vendor="Apple, Inc."/>
+    <hostnames>
+      <hostname name="study-laptop.lan" type="PTR"/>
+    </hostnames>
+    <ports>
+      <port protocol="tcp" portid="22">
+        <state state="open" reason="syn-ack" reason_ttl="0"/>
+        <service name="ssh" method="table" conf="3"/>
+      </port>
+    </ports>
+  </host>
+
+  <!-- Reachable host that reveals no hardware address and no hostname. -->
+  <host starttime="1710000005" endtime="1710000006">
+    <status state="up" reason="echo-reply" reason_ttl="64"/>
+    <address addr="192.168.1.57" addrtype="ipv4"/>
+    <hostnames>
+      <hostname name="" type="PTR"/>
+    </hostnames>
+    <ports/>
+  </host>
+
+  <!-- Down host: nmap reports it, but it must NOT become inventory. -->
+  <host starttime="1710000007" endtime="1710000008">
+    <status state="down" reason="no-response" reason_ttl="0"/>
+    <address addr="192.168.1.99" addrtype="ipv4"/>
+    <hostnames/>
+    <ports/>
+  </host>
+
+  <runstats>
+    <finished time="1710000010" timestr="Sat Mar  9 12:00:10 2024" elapsed="10.00" summary="Nmap done" exit="success"/>
+    <hosts up="3" down="1" total="4"/>
+  </runstats>
+</nmaprun>

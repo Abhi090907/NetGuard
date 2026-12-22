@@ -8,7 +8,9 @@ that another test could mutate.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,10 +23,16 @@ from app.database.session import build_engine
 from app.main import create_app
 from app.models import Base
 
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
 
 @pytest.fixture()
-def settings(tmp_path) -> Settings:
-    """Test settings bound to a private, temporary SQLite file."""
+def settings(tmp_path: Path) -> Settings:
+    """Test settings bound to a private, temporary SQLite file.
+
+    Discovery is disabled by default here, mirroring the shipped default. Tests
+    that need it opt in explicitly.
+    """
     db_file = (tmp_path / "netguard_test.db").as_posix()
     return Settings(
         _env_file=None,
@@ -34,6 +42,7 @@ def settings(tmp_path) -> Settings:
         log_level="WARNING",
         log_format="console",
         network_cidr="",
+        discovery_mode="disabled",
     )
 
 
@@ -69,11 +78,37 @@ def db(engine: Engine) -> Iterator[Session]:
 
 
 @pytest.fixture()
-def client(
+def make_client(
     engine: Engine, settings: Settings, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[TestClient]:
-    """API client with the application wired to the test database."""
-    monkeypatch.setattr("app.api.routes.health.get_settings", lambda: settings)
-    app = create_app(settings)
-    with TestClient(app) as test_client:
-        yield test_client
+) -> Iterator[object]:
+    """Factory building API clients with per-test settings.
+
+    Routes resolve settings through their own module-level `get_settings`, so the
+    patch has to happen there. Each client is entered as a context manager so the
+    application lifespan (startup checks) actually runs.
+    """
+    stack = contextlib.ExitStack()
+
+    def _make(**overrides: object) -> TestClient:
+        merged = settings.model_copy(update=overrides)
+        monkeypatch.setattr("app.api.routes.discovery.get_settings", lambda: merged)
+        monkeypatch.setattr("app.api.routes.health.get_settings", lambda: merged)
+        app = create_app(merged)
+        return stack.enter_context(TestClient(app))
+
+    try:
+        yield _make
+    finally:
+        stack.close()
+
+
+@pytest.fixture()
+def client(make_client) -> TestClient:  # noqa: ANN001
+    """API client with discovery disabled (the shipped default)."""
+    return make_client()
+
+
+@pytest.fixture()
+def simulated_client(make_client) -> TestClient:  # noqa: ANN001
+    """API client with discovery in simulated mode (fixture data, no network)."""
+    return make_client(discovery_mode="simulated", discovery_fixture="")

@@ -40,11 +40,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         },
     )
 
-    if not settings.discovery_ready:
-        logger.warning(
-            "discovery disabled: no authorised network_cidr configured",
-            extra={"hint": "set NETWORK_CIDR to a private range you own"},
+    blocker = settings.discovery_blocker
+    if blocker is not None:
+        logger.warning("discovery unavailable", extra={"reason": blocker})
+    elif settings.is_simulated_discovery:
+        logger.info(
+            "discovery running in SIMULATED mode: fixture data only, no network access",
+            extra={"fixture": settings.discovery_fixture or "bundled"},
         )
+    else:
+        logger.info("discovery enabled", extra={"network_cidr": settings.network_cidr})
 
     ok, error = check_database()
     if ok:

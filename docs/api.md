@@ -76,6 +76,158 @@ A load balancer should drain an instance returning 503.
 
 ---
 
+## `GET /devices`
+
+Device inventory, ordered by most recently seen.
+
+| Query parameter | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `status` | enum | all | `online`, `unreachable`, `offline`, `unknown`, `blocked` |
+| `kind` | enum | all | inferred device kind, e.g. `router`, `computer`, `iot` |
+| `limit` | int | 100 | page size, 1–500 |
+| `offset` | int | 0 | rows to skip |
+
+**200**
+
+```json
+{
+  "total": 6,
+  "count": 2,
+  "limit": 2,
+  "offset": 0,
+  "items": [
+    {
+      "id": "0f0e5c4a-0f6f-4a5f-9a9e-6a1c2b3d4e5f",
+      "display_name": "router.lan",
+      "mac_address": "a4:2b:b0:11:22:33",
+      "ip_address": "192.168.1.1",
+      "hostname": "router.lan",
+      "vendor": "TP-Link",
+      "device_kind": "router",
+      "status": "online",
+      "is_gateway": true,
+      "is_user_approved": false,
+      "first_seen": "2026-03-09T12:00:01Z",
+      "last_seen": "2026-03-09T12:00:01Z"
+    }
+  ]
+}
+```
+
+`total` counts every match, not just this page. `display_name` is computed server-side
+using the fallback chain **hostname → MAC address → IP address**, so every client shows
+the same label for the same device.
+
+`400`/`422` for an unknown enum value or an out-of-range page size.
+
+---
+
+## `GET /devices/{id}`
+
+**200** — a single device object, as above.
+
+**404** — no device with that id:
+
+```json
+{ "detail": "device 00000000-0000-0000-0000-000000000000 not found" }
+```
+
+**422** — the id is not a UUID. Validation happens before any query runs.
+
+---
+
+## `GET /discovery/status`
+
+Reports the discovery posture. `blocker` is a sentence, not a boolean, so an operator sees
+which setting to change.
+
+**200**
+
+```json
+{
+  "mode": "simulated",
+  "enabled": true,
+  "blocker": null,
+  "network_cidr": null,
+  "simulated": true,
+  "fixture": null,
+  "last_scan_at": "2026-03-09T12:00:01Z",
+  "last_scan_details": { "hosts_found": 6, "created": 6, "simulated": true }
+}
+```
+
+When discovery is off, the same call returns `enabled: false` with a `blocker` explaining
+why, for example:
+
+```json
+{
+  "mode": "disabled",
+  "enabled": false,
+  "blocker": "discovery is disabled; set DISCOVERY_MODE to 'simulated' for fixture data or 'live' to scan an authorised network",
+  "network_cidr": null,
+  "simulated": false,
+  "fixture": null,
+  "last_scan_at": null,
+  "last_scan_details": null
+}
+```
+
+---
+
+## `POST /discovery/scan`
+
+Runs one scan and reconciles the device inventory. No request body.
+
+**This is synchronous and returns `200`.** An earlier draft of this document specified
+`202 Accepted` plus a scan id; that would promise asynchronous behaviour the system does
+not have yet. When a background worker arrives in Phase 3, the endpoint will move to
+`202` — not before.
+
+**200**
+
+```json
+{
+  "mode": "simulated",
+  "simulated": true,
+  "started_at": "2026-03-09T12:00:00Z",
+  "finished_at": "2026-03-09T12:00:01Z",
+  "duration_ms": 1000.0,
+  "hosts_found": 6,
+  "source_summary": { "manual": 6 },
+  "created": ["..."],
+  "updated": [],
+  "disappeared": [],
+  "hosts": [
+    {
+      "ip_address": "192.168.1.1",
+      "mac_address": "a4:2b:b0:11:22:33",
+      "hostname": "router.lan",
+      "vendor": "TP-Link",
+      "is_gateway": true,
+      "source": "manual",
+      "open_ports": [80, 443]
+    }
+  ],
+  "warnings": ["simulated discovery: results come from a fixture, not the network"]
+}
+```
+
+- `mode` and `simulated` travel with the payload so fixture output can never be mistaken
+  for a real observation.
+- `hosts` is what the scanner reported; `created`/`updated`/`disappeared` are what the
+  inventory did about it.
+- `warnings` explains degraded conditions, e.g. one scanner unavailable in `live` mode.
+
+**409 — discovery not authorised.** Returned when discovery is disabled, or when `live`
+mode has no `NETWORK_CIDR`. A scan that did not happen never returns `200` with no
+devices: *"no devices"* and *"we did not look"* are different answers.
+
+**502 — the scanner failed.** Missing binary, timeout, or unparsable output. The
+`SCAN_FAILED` event is committed before the error is returned, because a failed scan is
+itself audit-worthy information.
+
+---
+
 ## Planned endpoints
 
 These are specified but not implemented. They are listed so the contract is fixed before
@@ -83,9 +235,6 @@ the code exists.
 
 | Method | Endpoint | Returns |
 | --- | --- | --- |
-| GET | `/devices` | inventory, filterable by status |
-| GET | `/devices/{id}` | device detail with recent events |
-| POST | `/discovery/scan` | `202` with a scan id; `409` if no authorised CIDR |
 | GET | `/events` | paginated timeline, `from`/`to`/`device_id`/`type` |
 | GET | `/metrics/{device_id}` | time series, `metric_type` + window |
 | GET | `/incidents` | open incidents, newest first |

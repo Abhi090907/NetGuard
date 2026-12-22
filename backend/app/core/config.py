@@ -50,8 +50,15 @@ class Settings(BaseSettings):
     # Empty by default on purpose: nothing is scanned until an authorised
     # CIDR is configured explicitly.
     network_cidr: str = ""
-    discovery_enabled: bool = False
+    # disabled  = no discovery at all
+    # simulated = inventory demo from a fixture file; performs zero network I/O
+    # live      = run against NETWORK_CIDR (requires an authorised private range)
+    discovery_mode: Literal["disabled", "simulated", "live"] = "disabled"
+    discovery_fixture: str = ""
     discovery_max_hosts: int = 1024
+    nmap_path: str = "nmap"
+    arp_path: str = "arp"
+    scan_timeout_seconds: int = Field(default=120, ge=5, le=1800)
 
     # --- monitoring --------------------------------------------------------
     scan_interval_seconds: int = Field(default=300, ge=10)
@@ -117,6 +124,35 @@ class Settings(BaseSettings):
     def discovery_ready(self) -> bool:
         """True only when an authorised CIDR has been supplied."""
         return bool(self.network_cidr)
+
+    @property
+    def discovery_blocker(self) -> str | None:
+        """Why discovery cannot run right now, or None if it can.
+
+        Returned as a sentence so it can be surfaced to the operator verbatim
+        instead of being re-derived (and possibly re-worded incorrectly) at the
+        API layer.
+        """
+        if self.discovery_mode == "disabled":
+            return (
+                "discovery is disabled; set DISCOVERY_MODE to 'simulated' for fixture "
+                "data or 'live' to scan an authorised network"
+            )
+        if self.discovery_mode == "live" and not self.network_cidr:
+            return (
+                "live discovery requires an authorised NETWORK_CIDR; refusing to scan "
+                "a network that has not been explicitly declared"
+            )
+        return None
+
+    @property
+    def discovery_allowed(self) -> bool:
+        return self.discovery_blocker is None
+
+    @property
+    def is_simulated_discovery(self) -> bool:
+        """True when discovery is running from fixtures rather than the network."""
+        return self.discovery_mode == "simulated"
 
     @property
     def database_url_safe(self) -> str:

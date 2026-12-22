@@ -61,6 +61,35 @@ A rule that cannot distinguish two causes must say so rather than pick one.
 allowlist, does it need human approval, is the target right, is there a rollback, and can
 the outcome be verified? An action that cannot be verified is not executed.
 
+## From observation to inventory (implemented, Phase 2)
+
+The dependency direction is strictly one-way:
+
+```text
+app/discovery (scanners, parsers, dataclasses)
+        │  ScanReport
+        ▼
+app/services/inventory.apply_scan
+        │
+        ▼
+devices + events
+```
+
+`app/discovery` knows nothing about the database. `app/services/inventory` knows nothing
+about *how* a host was observed. `apply_scan` is the only writer of the `devices` table,
+so identity rules — MAC first, IP only to adopt a row that has no MAC — exist in exactly
+one place.
+
+Two consequences that will matter later:
+
+- Phase 3's native collector can reuse parsing and reconciliation unchanged; it only has
+  to produce a `ScanReport`.
+- Parsers are pure functions of text, so they are tested against recorded fixtures with
+  no mocks and no network access at all.
+
+See [`network-discovery.md`](network-discovery.md) for modes, parser filtering rules and
+the semantics of "disappeared".
+
 ## Layer 3 — Evidence
 
 PostgreSQL is the system of record. The Phase 1 schema:
