@@ -464,16 +464,240 @@ Derived health over a window (`window_seconds`, default 3600, 60–604800).
 
 ---
 
-## Planned endpoints
+## Incidents (Phase 4)
 
-These are specified but not implemented. They are listed so the contract is fixed before
-the code exists.
+An incident groups related observations for one condition. See
+[`incidents.md`](incidents.md) for the lifecycle and deduplication rules.
 
 | Method | Endpoint | Returns |
 | --- | --- | --- |
-| GET | `/incidents` | open incidents, newest first |
-| GET | `/diagnostics/{incident_id}` | findings, evidence, confidence, next steps |
-| POST | `/diagnostics/run` | evaluate rules for one device or network-wide |
+| GET | `/api/v1/incidents` | incidents, newest observation first |
+| GET | `/api/v1/incidents/{incident_id}` | detail, recent findings, linked event ids |
+| PATCH | `/api/v1/incidents/{incident_id}` | incident after a lifecycle transition |
+| POST | `/api/v1/incidents/{incident_id}/resolve` | incident, resolved |
+| POST | `/api/v1/incidents/{incident_id}/reopen` | incident, reopened (reason required) |
+| GET | `/api/v1/incidents/{incident_id}/findings` | findings attached to the incident |
+
+### List incidents
+
+```bash
+curl "http://127.0.0.1:8000/api/v1/incidents?active_only=true&limit=20"
+curl "http://127.0.0.1:8000/api/v1/incidents?device_id=<uuid>&group_class=service"
+```
+
+Filters: `status`, `severity`, `group_class`, `device_id`, `active_only`, `since`, `until`,
+`limit` (1–200), `offset`.
+
+```json
+{
+  "total": 1,
+  "count": 1,
+  "limit": 20,
+  "offset": 0,
+  "items": [{
+    "id": "0b0f...",
+    "group_key": "device:4f1c...:reachability",
+    "group_class": "reachability",
+    "title": "hallway-cam appears unreachable",
+    "severity": "high",
+    "status": "open",
+    "device_id": "4f1c...",
+    "device_label": "hallway-cam",
+    "device_ids": ["4f1c..."],
+    "opened_at": "2026-01-01T12:00:00Z",
+    "last_observed_at": "2026-01-01T12:00:00Z",
+    "resolved_at": null,
+    "resolution_notes": null,
+    "duration_seconds": 0.0,
+    "investigation_count": 1,
+    "finding_count": 2
+  }]
+}
+```
+
+### Incident detail
+
+```json
+{
+  "id": "0b0f...",
+  "status": "investigating",
+  "findings": [{
+    "rule_id": "device_unreachable",
+    "statement_type": "hypothesis",
+    "evidence_strength": "high",
+    "observed": "0/5 ICMP probes succeeded (0 failed, 5 timed out, 0 monitor errors); ...",
+    "alternatives": ["The device is powered off or asleep.", "..."],
+    "next_checks": ["Run a TCP check against a port the device is expected to serve.", "..."]
+  }],
+  "findings_truncated": false,
+  "event_ids": ["9a2c..."]
+}
+```
+
+Detail embeds at most 25 findings (`findings_truncated` says so) and all linked event ids.
+
+### Change status
+
+```bash
+curl -X PATCH http://127.0.0.1:8000/api/v1/incidents/<id> \
+  -H 'Content-Type: application/json' \
+  -d '{"status": "investigating", "notes": "checking the switch port"}'
+```
+
+Allowed transitions: `open → investigating|resolved`, `investigating → open|resolved`,
+`resolved → reopened`, `reopened → investigating|resolved`. Anything else, including a
+no-op transition, returns **409**:
+
+```json
+{ "detail": "cannot move an incident from resolved to open; allowed from resolved: ['reopened']" }
+```
+
+### Resolve and reopen
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/incidents/<id>/resolve \
+  -H 'Content-Type: application/json' -d '{"notes": "Camera was unplugged."}'
+
+curl -X POST http://127.0.0.1:8000/api/v1/incidents/<id>/reopen \
+  -H 'Content-Type: application/json' -d '{"reason": "Dropped again after 4 minutes."}'
+```
+
+| Case | Status |
+| --- | --- |
+| resolved | 200, `resolved_at` set |
+| already resolved | 409 |
+| reopen a non-resolved incident | 409 |
+| reopen without a reason (or under 3 chars) | 422 |
+
+## Diagnostics (Phase 4)
+
+See [`diagnostics.md`](diagnostics.md) for the rules, evidence classification and known
+limitations.
+
+| Method | Endpoint | Returns |
+| --- | --- | --- |
+| POST | `/api/v1/diagnostics/investigate` | finished report (`200`, never `202`) |
+| GET | `/api/v1/diagnostics/reports` | reports, newest first |
+| GET | `/api/v1/diagnostics/reports/{report_id}` | report with its findings |
+| POST | `/api/v1/diagnostics/reports/{report_id}/reproduce` | re-run from stored parameters |
+| GET | `/api/v1/diagnostics/findings` | findings across reports |
+| GET | `/api/v1/diagnostics/findings/{finding_id}` | finding with evidence |
+| GET | `/api/v1/diagnostics/findings/{finding_id}/evidence` | the observations behind it |
+
+### Run an investigation
+
+```bash
+# whole inventory, last hour
+curl -X POST http://127.0.0.1:8000/api/v1/diagnostics/investigate \
+  -H 'Content-Type: application/json' -d '{}'
+
+# one device, fixed window (reproducible)
+curl -X POST http://127.0.0.1:8000/api/v1/diagnostics/investigate \
+  -H 'Content-Type: application/json' \
+  -d '{"device_ids": ["<uuid>"], "window_seconds": 1800, "window_end": "2026-01-01T12:00:00Z"}'
+
+# scoped to an incident
+curl -X POST http://127.0.0.1:8000/api/v1/diagnostics/investigate \
+  -H 'Content-Type: application/json' -d '{"incident_id": "<uuid>"}'
+```
+
+The call is **synchronous**: it reads stored evidence, runs the rules and returns the
+finished report with `200`. There is no background worker, so the API never returns `202`.
+
+```json
+{
+  "execution": "synchronous",
+  "report": {
+    "id": "5e7a...",
+    "incident_id": null,
+    "generated_at": "2026-01-01T12:00:01Z",
+    "window_seconds": 3600,
+    "window_start": "2026-01-01T11:00:00Z",
+    "window_end": "2026-01-01T12:00:00Z",
+    "summary": "Investigated 3 device(s) over 3600s (...); 2 had usable measurements. 1 observed fact(s), 2 hypothesis(es), 1 unknown(s). Attention warranted for: hallway-cam.",
+    "evidence_strength": "high",
+    "rules_version": "1.0",
+    "parameters": {
+      "correlation_min_devices": 2, "correlation_window_seconds": 120,
+      "failure_threshold": 3, "flap_threshold": 3, "latency_warning_ms": 150.0,
+      "min_observations": 3, "packet_loss_warning_pct": 20.0,
+      "window_seconds": 3600, "window_end": "2026-01-01T12:00:00+00:00",
+      "device_ids": ["4f1c..."], "scope": "devices"
+    },
+    "limitations": ["Diagnostics are rule-based and deterministic; ..."],
+    "device_ids": ["4f1c..."],
+    "finding_count": 4,
+    "findings": [{ "rule_id": "device_unreachable", "statement_type": "hypothesis" }]
+  },
+  "findings": [{ "id": "a1b2...", "rule_id": "device_unreachable", "evidence_strength": "high" }],
+  "incidents": { "created": ["0b0f..."], "updated": [], "reopened": [], "resolved": [] }
+}
+```
+
+| Case | Status |
+| --- | --- |
+| success | 200 |
+| unknown `device_ids` | 422 with `{"detail": {"message": ..., "unknown_device_ids": [...]}}` |
+| `device_ids` **and** `incident_id` together | 422 (ambiguous scope) |
+| `window_seconds` outside 300–604800 | 422 |
+| `window_end` in the future | 422 |
+| unknown `incident_id` | 404 |
+
+### Findings and evidence
+
+```bash
+curl "http://127.0.0.1:8000/api/v1/diagnostics/findings?device_id=<uuid>&min_strength=medium"
+curl "http://127.0.0.1:8000/api/v1/diagnostics/findings/<id>/evidence"
+```
+
+A finding always states its claim type (`observed_fact`, `hypothesis`, `unknown`) and its
+`evidence_strength` (`insufficient`, `low`, `medium`, `high`). Evidence items reference
+their source and carry the value that was read:
+
+```json
+{
+  "finding_id": "a1b2...",
+  "total": 6,
+  "count": 6,
+  "limit": 50,
+  "offset": 0,
+  "items": [{
+    "id": "c3d4...",
+    "kind": "metric",
+    "reference": "metric:7f8e...",
+    "event_id": null,
+    "metric_id": "7f8e...",
+    "device_id": "4f1c...",
+    "device_label": "hallway-cam",
+    "observed_at": "2026-01-01T11:59:30Z",
+    "summary": "ICMP probe timeout: packet loss 100.0%",
+    "value": 100.0,
+    "unit": "%",
+    "details": { "probe_status": "timeout", "error": "ping timed out" }
+  }]
+}
+```
+
+If a metric is later purged, `metric_id` becomes `null` and `reference` reads
+`metric:purged`: the snapshot (`summary`, `value`, `observed_at`) survives, and the
+reference still says what kind of evidence it was.
+
+### Reproduce a report
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/diagnostics/reports/<report_id>/reproduce
+```
+
+Re-runs the rules with the stored parameters over stored evidence and returns a **new**
+report whose `parameters.reproduces` names the original. It never creates or resolves
+incidents.
+
+## Planned endpoints
+
+These are specified but not implemented.
+
+| Method | Endpoint | Returns |
+| --- | --- | --- |
 | GET | `/automations` | allowlisted actions and approval state |
 | POST | `/automations/{id}/approve` | record human approval (authenticated) |
 

@@ -145,3 +145,133 @@ class ObservationSource(StrEnum):
     HTTP = "http"
     SNMP = "snmp"
     MANUAL = "manual"
+
+
+class IncidentStatus(StrEnum):
+    """Where an incident sits in its lifecycle."""
+
+    OPEN = "open"
+    INVESTIGATING = "investigating"
+    RESOLVED = "resolved"
+    REOPENED = "reopened"
+
+
+#: Transitions the API is allowed to perform.
+#:
+#: Deliberately explicit rather than "anything goes": a resolved incident that
+#: silently returns to `open` would destroy the record of it having been closed,
+#: and `reopened` exists precisely so that recurrence stays visible as a new
+#: chapter rather than an overwritten one.
+INCIDENT_TRANSITIONS: dict[IncidentStatus, frozenset[IncidentStatus]] = {
+    IncidentStatus.OPEN: frozenset({IncidentStatus.INVESTIGATING, IncidentStatus.RESOLVED}),
+    IncidentStatus.INVESTIGATING: frozenset(
+        {IncidentStatus.OPEN, IncidentStatus.RESOLVED}
+    ),
+    IncidentStatus.RESOLVED: frozenset({IncidentStatus.REOPENED}),
+    IncidentStatus.REOPENED: frozenset(
+        {IncidentStatus.INVESTIGATING, IncidentStatus.RESOLVED}
+    ),
+}
+
+#: Statuses that mean "this incident is still live". Used for deduplication:
+#: new evidence joins a live incident instead of creating a second one.
+ACTIVE_INCIDENT_STATUSES: frozenset[IncidentStatus] = frozenset(
+    {IncidentStatus.OPEN, IncidentStatus.INVESTIGATING, IncidentStatus.REOPENED}
+)
+
+
+class IncidentSeverity(StrEnum):
+    """Five-level severity for incidents.
+
+    Separate from `Severity` on purpose: events use a coarse three-level scale
+    (info/warning/critical) because they describe a single observation, while an
+    incident aggregates evidence and needs the extra resolution to be triaged.
+    """
+
+    INFO = "info"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+#: Numeric rank so severities can be compared and sorted deterministically.
+INCIDENT_SEVERITY_RANK: dict[IncidentSeverity, int] = {
+    IncidentSeverity.INFO: 0,
+    IncidentSeverity.LOW: 1,
+    IncidentSeverity.MEDIUM: 2,
+    IncidentSeverity.HIGH: 3,
+    IncidentSeverity.CRITICAL: 4,
+}
+
+
+class IncidentGroup(StrEnum):
+    """The class of condition an incident groups.
+
+    The grouping key is `(scope, group)` — see `app/services/incidents.py`. Two
+    different rules that describe the same underlying condition share a group on
+    purpose: TCP and HTTP failures on one device both land in `service`, and
+    latency and packet loss both land in `performance`, because splitting them
+    would produce several incidents for one problem.
+    """
+
+    REACHABILITY = "reachability"
+    PERFORMANCE = "performance"
+    SERVICE = "service"
+    INTERMITTENT = "intermittent"
+    NETWORK = "network"
+
+
+class FindingCategory(StrEnum):
+    """What the finding is about."""
+
+    DEVICE = "device"
+    SERVICE = "service"
+    NETWORK = "network"
+
+
+class StatementType(StrEnum):
+    """How much the finding claims.
+
+    This is the evidence-honesty axis of NetGuard, so it is stored explicitly:
+
+    * `OBSERVED_FACT` — directly supported by recorded measurements.
+    * `HYPOTHESIS` — an explanation inferred from several observations.
+    * `UNKNOWN` — the system does not have enough evidence to say anything.
+
+    A failed ICMP probe is never a `OBSERVED_FACT` that a device is offline.
+    """
+
+    OBSERVED_FACT = "observed_fact"
+    HYPOTHESIS = "hypothesis"
+    UNKNOWN = "unknown"
+
+
+class EvidenceStrength(StrEnum):
+    """How strong the evidence behind a finding is.
+
+    `INSUFFICIENT` is a first-class value, not an error: it is how the engine
+    says "do not act on this" without pretending the question was answered.
+    """
+
+    INSUFFICIENT = "insufficient"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
+#: Ordering so a report can be summarised by its weakest link when needed.
+EVIDENCE_STRENGTH_RANK: dict[EvidenceStrength, int] = {
+    EvidenceStrength.INSUFFICIENT: 0,
+    EvidenceStrength.LOW: 1,
+    EvidenceStrength.MEDIUM: 2,
+    EvidenceStrength.HIGH: 3,
+}
+
+
+class EvidenceKind(StrEnum):
+    """What an evidence reference points at."""
+
+    EVENT = "event"
+    METRIC = "metric"
+    DEVICE = "device"

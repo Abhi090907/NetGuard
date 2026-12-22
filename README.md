@@ -13,10 +13,10 @@ The first distinction that matters: NetGuard separates *"a device did not answer
 from *"a device is off"*. Those are different claims, and most monitoring tools conflate
 them.
 
-> **Project status: Phase 2 of 7 complete.**
-> The backend API, data model, migrations, discovery pipeline, device inventory and test
-> suite are implemented and verified. Continuous monitoring, diagnostics, the dashboard and
-> containers are **not** implemented yet.
+> **Project status: Phase 4 of 7 complete.**
+> The backend API, data model, migrations, discovery pipeline, device inventory, continuous
+> monitoring, incident management and the deterministic diagnostic engine are implemented
+> and verified. The dashboard, containers and authentication are **not** implemented yet.
 >
 > **Nothing in this repository scans a real network by default.** Discovery ships
 > `disabled`; the `simulated` mode used for development reads a JSON fixture and performs
@@ -193,12 +193,40 @@ address, labelled `simulated: true` in every metric and event.
 
 ```powershell
 cd backend
-.venv\Scripts\python.exe -m pytest            # 215 tests
+.venv\Scripts\python.exe -m pytest            # 304 tests
 .venv\Scripts\python.exe -m ruff check .      # lint
 .venv\Scripts\python.exe ..\scripts\smoke_test.py   # against the running server
 ```
 
 ---
+
+### Incidents and diagnostics in one minute
+
+```bash
+# 1. Fail a device on purpose. Simulated mode only: no real packets leave the host.
+curl -X POST http://127.0.0.1:8000/api/v1/monitoring/cycle \
+  -H 'Content-Type: application/json' \
+  -d '{"simulate": {"192.168.1.42": "unreachable"}}'
+
+# 2. Analyse what monitoring recorded (synchronous: you get the finished report)
+curl -X POST http://127.0.0.1:8000/api/v1/diagnostics/investigate \
+  -H 'Content-Type: application/json' -d '{}'
+
+# 3. Read the incident it opened
+curl "http://127.0.0.1:8000/api/v1/incidents?active_only=true"
+
+# 4. Bring the device back and investigate again: the incident closes itself
+curl -X POST http://127.0.0.1:8000/api/v1/monitoring/cycle \
+  -H 'Content-Type: application/json' \
+  -d '{"simulate": {"192.168.1.42": "ok"}}'
+curl -X POST http://127.0.0.1:8000/api/v1/diagnostics/investigate \
+  -H 'Content-Type: application/json' -d '{}'
+```
+
+Every finding is tagged `observed_fact`, `hypothesis` or `unknown`. A failed ICMP probe
+appears as a hypothesis listing the alternatives — firewall dropping ICMP, device asleep,
+monitor path broken — and never as the fact "offline". Running the same investigation twice
+joins the same incident instead of opening a second one.
 
 ## API
 
@@ -217,8 +245,19 @@ cd backend
 | GET | `/api/v1/monitoring/events` | Monitoring events, paginated | implemented |
 | GET | `/api/v1/devices/{id}/metrics` | Stored measurements, filterable by type and time | implemented |
 | GET | `/api/v1/devices/{id}/monitoring` | Availability, latency and loss statistics | implemented |
-| GET | `/api/v1/incidents` | Active incidents | Phase 4 |
-| GET | `/api/v1/diagnostics/{id}` | Diagnostic report | Phase 4 |
+| GET | `/api/v1/incidents` | Incidents, filterable by status, severity, device | implemented |
+| GET | `/api/v1/incidents/{id}` | Incident detail with recent findings and event links | implemented |
+| PATCH | `/api/v1/incidents/{id}` | Lifecycle transition; 409 if not allowed | implemented |
+| POST | `/api/v1/incidents/{id}/resolve` | Resolve with notes | implemented |
+| POST | `/api/v1/incidents/{id}/reopen` | Reopen; a reason is required | implemented |
+| GET | `/api/v1/incidents/{id}/findings` | Findings attached to an incident | implemented |
+| POST | `/api/v1/diagnostics/investigate` | Run the rule engine **synchronously** (200, not 202) | implemented |
+| GET | `/api/v1/diagnostics/reports` | Diagnostic reports, newest first | implemented |
+| GET | `/api/v1/diagnostics/reports/{id}` | Report with its findings | implemented |
+| POST | `/api/v1/diagnostics/reports/{id}/reproduce` | Re-run from the stored parameters | implemented |
+| GET | `/api/v1/diagnostics/findings` | Findings across reports | implemented |
+| GET | `/api/v1/diagnostics/findings/{id}` | Finding with its evidence | implemented |
+| GET | `/api/v1/diagnostics/findings/{id}/evidence` | The observations behind a finding | implemented |
 
 `GET /api/v1/health` returns exactly:
 
@@ -230,7 +269,11 @@ Full contracts, including error shapes and the reasoning behind the status codes
 [`docs/api.md`](docs/api.md). How discovery works — modes, identity rules and what
 "disappeared" actually claims — is in [`docs/network-discovery.md`](docs/network-discovery.md).
 How monitoring works — probes, thresholds, event lifecycle and the limits of the evidence —
-is in [`docs/monitoring.md`](docs/monitoring.md).
+is in [`docs/monitoring.md`](docs/monitoring.md). How observations become incidents, and why
+a device that flaps produces one incident rather than forty, is in
+[`docs/incidents.md`](docs/incidents.md). What each diagnostic rule claims, how evidence
+strength is assigned, and where the engine refuses to guess, is in
+[`docs/diagnostics.md`](docs/diagnostics.md).
 
 ---
 
@@ -287,8 +330,8 @@ See [`docs/security.md`](docs/security.md).
 | 2 | Discovery abstractions, parsers, device inventory, disappearance detection | **done** |
 | 3 | Monitoring: probes, metrics, thresholds, events, scheduler | **done** |
 | 3b | Native collector as a separate process | pending |
-| 4 | Deterministic diagnostic engine and incidents | next |
-| 5 | React dashboard | pending |
+| 4 | Deterministic diagnostic engine, evidence, incidents | **done** |
+| 5 | React dashboard | next |
 | 6 | Docker Compose deployment | pending |
 | 7 | Auth, audit trail, backups | pending |
 

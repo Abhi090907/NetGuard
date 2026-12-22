@@ -94,6 +94,7 @@ def make_client(
         monkeypatch.setattr("app.api.routes.discovery.get_settings", lambda: merged)
         monkeypatch.setattr("app.api.routes.health.get_settings", lambda: merged)
         monkeypatch.setattr("app.api.routes.monitoring.get_settings", lambda: merged)
+        monkeypatch.setattr("app.api.routes.diagnostics.get_settings", lambda: merged)
         app = create_app(merged)
         return stack.enter_context(TestClient(app))
 

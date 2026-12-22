@@ -18,6 +18,17 @@ from app.core.config import get_settings
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 FIRST_REVISION = "ff39667b9e5c"
+PHASE4_REVISION = "135283a8e6d7"
+
+PHASE4_TABLES = {
+    "incidents",
+    "incident_devices",
+    "incident_events",
+    "diagnostic_reports",
+    "report_devices",
+    "diagnostic_findings",
+    "finding_evidence",
+}
 
 
 def _alembic_config() -> Config:
@@ -220,3 +231,164 @@ def test_downgrade_removes_the_schema(migrated_url: str, monkeypatch: pytest.Mon
     assert "devices" not in tables
     assert "events" not in tables
     assert "metrics" not in tables
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: incidents and diagnostics
+# ---------------------------------------------------------------------------
+
+
+def test_phase4_tables_are_created(migrated_url: str) -> None:
+    engine = sa.create_engine(migrated_url)
+    try:
+        tables = set(sa.inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+
+    assert PHASE4_TABLES <= tables
+    # Phase 1-3 tables must still be there.
+    assert {"devices", "events", "metrics", "monitor_targets"} <= tables
+
+
+def test_incident_group_key_is_unique_at_the_database_level(migrated_url: str) -> None:
+    """Deduplication depends on this constraint, not on application care."""
+    engine = sa.create_engine(migrated_url)
+    try:
+        constraints = sa.inspect(engine).get_unique_constraints("incidents")
+    finally:
+        engine.dispose()
+
+    columns = [tuple(constraint["column_names"]) for constraint in constraints]
+    assert ("group_key",) in columns
+
+
+def test_phase4_indexes_exist(migrated_url: str) -> None:
+    engine = sa.create_engine(migrated_url)
+    try:
+        inspector = sa.inspect(engine)
+        incident_indexes = {index["name"] for index in inspector.get_indexes("incidents")}
+        finding_indexes = {
+            index["name"] for index in inspector.get_indexes("diagnostic_findings")
+        }
+        evidence_indexes = {
+            index["name"] for index in inspector.get_indexes("finding_evidence")
+        }
+    finally:
+        engine.dispose()
+
+    assert "ix_incidents_status_opened" in incident_indexes
+    assert "ix_diagnostic_findings_device" in finding_indexes
+    assert "ix_diagnostic_findings_rule" in finding_indexes
+    assert "ix_finding_evidence_finding" in evidence_indexes
+
+
+def test_evidence_references_events_and_metrics(migrated_url: str) -> None:
+    """Evidence must point at the source rows, not copy them."""
+    engine = sa.create_engine(migrated_url)
+    try:
+        foreign_keys = sa.inspect(engine).get_foreign_keys("finding_evidence")
+    finally:
+        engine.dispose()
+
+    referred = {fk["referred_table"] for fk in foreign_keys}
+    assert {"events", "metrics", "devices", "diagnostic_findings"} <= referred
+
+
+def test_phase4_downgrade_removes_only_phase4(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Downgrading one revision must not touch the Phase 1-3 schema."""
+    url = f"sqlite:///{(tmp_path / 'phase4.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    get_settings.cache_clear()
+    config = _alembic_config()
+
+    try:
+        command.upgrade(config, "head")
+
+        script = ScriptDirectory.from_config(config)
+        previous = script.get_revision(PHASE4_REVISION).down_revision
+        assert previous is not None
+
+        command.downgrade(config, previous)
+
+        engine = sa.create_engine(url)
+        try:
+            tables = set(sa.inspect(engine).get_table_names())
+        finally:
+            engine.dispose()
+
+        assert PHASE4_TABLES.isdisjoint(tables)
+        assert {"devices", "events", "metrics", "monitor_targets"} <= tables
+
+        command.upgrade(config, "head")
+
+        engine = sa.create_engine(url)
+        try:
+            restored = set(sa.inspect(engine).get_table_names())
+        finally:
+            engine.dispose()
+
+        assert PHASE4_TABLES <= restored
+    finally:
+        get_settings.cache_clear()
+
+
+def test_phase4_downgrade_preserves_existing_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A downgrade drops the new tables; monitoring history must survive it."""
+    url = f"sqlite:///{(tmp_path / 'preserve.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    get_settings.cache_clear()
+    config = _alembic_config()
+
+    try:
+        command.upgrade(config, "head")
+
+        engine = sa.create_engine(url)
+        try:
+            with engine.begin() as connection:
+                connection.execute(
+                    sa.text(
+                        "INSERT INTO devices (id, mac_address, ip_address, device_kind, status,"
+                        " is_gateway, is_user_approved, first_seen, created_at, updated_at)"
+                        " VALUES ('0123456789abcdef0123456789abcdef', 'aa:bb:cc:dd:ee:01',"
+                        " '192.168.1.9', 'unknown', 'unknown', 0, 0,"
+                        " CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                    )
+                )
+                connection.execute(
+                    sa.text(
+                        "INSERT INTO incidents (id, group_key, group_class, title, description,"
+                        " severity, status, opened_at, last_observed_at, investigation_count,"
+                        " created_at, updated_at)"
+                        " VALUES ('fedcba9876543210fedcba9876543210',"
+                        " 'device:0123456789abcdef0123456789abcdef:reachability', 'reachability',"
+                        " 't', 'd', 'high', 'open', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1,"
+                        " CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                    )
+                )
+        finally:
+            engine.dispose()
+
+        script = ScriptDirectory.from_config(config)
+        command.downgrade(config, script.get_revision(PHASE4_REVISION).down_revision)
+        command.upgrade(config, "head")
+
+        engine = sa.create_engine(url)
+        try:
+            with engine.connect() as connection:
+                device_count = connection.execute(
+                    sa.text("SELECT COUNT(*) FROM devices")
+                ).scalar()
+                incident_count = connection.execute(
+                    sa.text("SELECT COUNT(*) FROM incidents")
+                ).scalar()
+        finally:
+            engine.dispose()
+    finally:
+        get_settings.cache_clear()
+
+    assert device_count == 1
+    assert incident_count == 0, "downgrade drops Phase 4 data, as documented"

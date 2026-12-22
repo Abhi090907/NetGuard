@@ -90,6 +90,27 @@ class Settings(BaseSettings):
     # Consecutive successes needed to clear an open condition.
     monitor_recovery_threshold: int = Field(default=1, ge=1, le=20)
 
+    # --- incidents & diagnostics ------------------------------------------
+    # Incidents are only created from findings that carry at least real
+    # observations; a finding with insufficient evidence never opens one.
+    incidents_auto_create: bool = True
+    # Automatic resolution when an investigation finds no active evidence for a
+    # live incident. Off means every incident needs a human to close it.
+    incidents_auto_resolve: bool = True
+    # Default look-back for an investigation when the caller does not say.
+    diagnostics_window_seconds: int = Field(default=3600, ge=300, le=604_800)
+    # How many measurements a statistical claim needs before it may be made at
+    # all. Below this, the engine reports `insufficient` rather than guessing.
+    diagnostics_min_observations: int = Field(default=3, ge=1, le=100)
+    # Healthy<->unhealthy transitions within the window before connectivity is
+    # called intermittent.
+    diagnostics_flap_threshold: int = Field(default=3, ge=2, le=100)
+    # Two devices are "simultaneously" failing when their failure timestamps are
+    # within this many seconds of each other.
+    diagnostics_correlation_window_seconds: int = Field(default=120, ge=5, le=3600)
+    # Distinct devices needed before a shared-network hypothesis is raised.
+    diagnostics_correlation_min_devices: int = Field(default=2, ge=2, le=50)
+
     # --- integrations (declared, not yet wired) ---------------------------
     home_assistant_url: str = ""
     home_assistant_token: str = ""

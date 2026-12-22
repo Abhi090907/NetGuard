@@ -121,9 +121,40 @@ delays monitoring instead of duplicating it.
 See [`monitoring.md`](monitoring.md) for probe semantics, thresholds and the limits of the
 evidence.
 
+## From conditions to incidents (implemented, Phase 4)
+
+Phase 3 turned measurements into conditions (an event pair per condition). Phase 4 adds the
+layer above it: conditions plus measurements become **findings**, and findings are grouped
+into **incidents**.
+
+```
+metrics, events, inventory
+        │  app/diagnostics/context.py     windowed, immutable evidence corpus
+        ▼
+   EvidenceContext
+        │  rules.py / correlation.py      pure functions, no clock, no network
+        ▼
+   Finding[]  (observed_fact | hypothesis | unknown, + evidence refs + strength)
+        │  services/diagnostics.py        persisted as report -> finding -> evidence
+        ▼
+   DiagnosticReport  ──▶ services/incidents.py ──▶ Incident (one per group_key)
+```
+
+Three properties are structural rather than aspirational:
+
+- **The rules cannot invent evidence.** `Finding.__post_init__` rejects a finding with no
+  evidence references; `statement_type` and `evidence_strength` are enum columns, so
+  "unknown" cannot quietly carry a confidence.
+- **Deduplication is a database invariant.** `incidents.group_key` is unique, so a repeated
+  investigation joins or reopens one row instead of creating a second.
+- **Deleting data cannot erase history.** Device references are `ON DELETE SET NULL` with a
+  label snapshot, and evidence snapshots the value it read.
+
+The engine is deterministic and synchronous: no queue, no worker, no LLM.
+
 ## Layer 3 — Evidence
 
-PostgreSQL is the system of record. The schema after Phase 3:
+PostgreSQL is the system of record. The schema after Phase 4:
 
 - `devices` — identity (MAC preferred, IP never treated as identity), inferred kind,
   observed status, first/last seen. Written by inventory reconciliation only; monitoring
@@ -136,8 +167,12 @@ PostgreSQL is the system of record. The schema after Phase 3:
 - `monitor_targets` — per-device monitoring configuration; nullable overrides that inherit
   from application settings rather than duplicating them.
 
-Later phases add `incidents`, `diagnostic_evidence`, `diagnostic_reports`,
-`automation_policies`, `automation_executions`, `audit_logs`.
+Phase 4 adds `incidents`, `incident_devices`, `incident_events`, `diagnostic_reports`,
+`report_devices`, `diagnostic_findings` and `finding_evidence`. The incident tables hold
+state and links, not copies of monitoring data; the diagnostic tables hold findings and
+evidence *references* (with value snapshots) rather than duplicated metric histories.
+
+Still to come: `automation_policies`, `automation_executions`, `audit_logs`.
 
 ## Layer 4 — Interfaces
 

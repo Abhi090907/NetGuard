@@ -78,9 +78,24 @@ settings at runtime so credentials never enter version control.
 Production refuses to start with the placeholder development secret
 (`Settings._guard_production_secrets`).
 
-## 4. Action safety (Phase 4+)
+## 4. Action safety (future phases)
 
-Every automated action must satisfy **all** of:
+### Phase 4: diagnostics are advisory
+
+Phase 4 performs **no** actions. It reads stored evidence and writes records about what it
+found:
+
+- no probes, scans or HTTP requests are issued by an investigation;
+- no router, switch or device configuration is read or written;
+- no credential is read, stored or referenced by an incident or finding;
+- no remediation is ever attempted, so nothing can be rolled back because nothing is done.
+
+The only writes are `diagnostic_reports`, `diagnostic_findings`, `finding_evidence`,
+`incidents` and the incident lifecycle events. Incident values are never empty: a finding
+either cites evidence or is not created at all (`Finding` rejects an evidence-free claim),
+which prevents an incident from being opened on a hunch.
+
+Every automated action in a later phase must satisfy **all** of:
 
 - present on a static allowlist (no dynamic command construction);
 - require explicit approval for anything that changes state;
@@ -96,6 +111,19 @@ modifying firewall/DNS/VPN configuration, and router reboots.
 Every action and every refused action is recorded with actor, target, timestamp, policy
 reference, and outcome. The audit log is append-only.
 
+Phase 4 adds two audit surfaces:
+
+- **Incident trail.** Every open, reopen, resolve and status change writes an
+  `INCIDENT_OPENED` / `INCIDENT_RESOLVED` event with the rule that caused it, the previous
+  status and any human notes. Automatic resolutions are marked `automatic: true` so they
+  are distinguishable from human decisions.
+- **Reports.** A report is immutable after creation, records the rules version and the
+  exact thresholds used, and can be replayed. A bad diagnosis can therefore be examined
+  and reproduced instead of argued about.
+
+Refused lifecycle transitions are logged (with the incident id and the reason) and return
+`409`; they do not partially apply.
+
 ## 6. Threat model (current scope)
 
 | Threat | Mitigation |
@@ -109,6 +137,12 @@ reference, and outcome. The audit log is append-only.
 | Malicious device on the LAN | it is observed, never trusted; kind is inferred, never asserted |
 | Compromised dashboard | dashboard holds no privileged logic; API enforces policy |
 | Database exposed to LAN | not published in Compose; loopback-only binding |
+| A failed probe read as "the device is offline" | a probe failure yields a `hypothesis` with named alternatives; only measurements are `observed_fact` |
+| A monitor error read as a device failure | `ProbeStatus.ERROR` excluded from every count; error-only evidence yields an `unknown` finding |
+| Diagnostics used as a scanning primitive | investigations read stored rows only, inside one window; no probes, no external targets, no router access |
+| Evidence destroyed by retention or device deletion | evidence references use `ON DELETE SET NULL` with value/label snapshots, so the trail survives |
+| Credentials leaking into incident records | incidents and findings store measurements and identifiers only; no credential is read on that path |
+| A diagnosis quietly closing an unrelated incident | automatic resolution only touches incidents inside the investigation's scope; a scoped run never resolves network incidents |
 
 ## 7. Not yet implemented
 
