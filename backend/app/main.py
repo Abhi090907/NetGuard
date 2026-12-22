@@ -21,6 +21,7 @@ from app.api.routes import api_router
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.database.session import check_database
+from app.monitoring.scheduler import MonitoringScheduler
 
 API_VERSION = "0.1.0"
 logger = get_logger("app.main")
@@ -57,9 +58,57 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     else:
         logger.warning("database not reachable at startup", extra={"error": error})
 
+    _log_monitoring_posture(settings)
+
+    scheduler: MonitoringScheduler | None = None
+    if settings.monitoring_scheduler_enabled and settings.monitoring_allowed:
+        scheduler = MonitoringScheduler(settings)
+        try:
+            scheduler.start()
+        except RuntimeError as exc:  # configuration refused the scheduler
+            logger.warning("monitoring scheduler not started", extra={"reason": str(exc)})
+            scheduler = None
+    elif settings.monitoring_scheduler_enabled:
+        logger.warning(
+            "monitoring scheduler requested but monitoring is unavailable",
+            extra={"reason": settings.monitoring_blocker},
+        )
+
+    app.state.monitoring_scheduler = scheduler
+
     yield
 
+    if scheduler is not None:
+        # Graceful shutdown: the in-flight cycle finishes (probes are bounded by
+        # their timeouts) and the thread is joined.
+        if not scheduler.stop(timeout=10.0):
+            logger.warning("monitoring scheduler did not stop cleanly")
+
     logger.info("netguard api stopped")
+
+
+def _log_monitoring_posture(settings: Settings) -> None:
+    blocker = settings.monitoring_blocker
+    if blocker is not None:
+        logger.warning("monitoring unavailable", extra={"reason": blocker})
+        return
+
+    if settings.is_simulated_monitoring:
+        logger.info(
+            "monitoring running in SIMULATED mode: scripted results only, no network access",
+            extra={"interval_seconds": settings.monitor_interval_seconds},
+        )
+    else:
+        logger.info(
+            "monitoring enabled in LIVE mode",
+            extra={
+                "network_cidr": settings.network_cidr,
+                "interval_seconds": settings.monitor_interval_seconds,
+            },
+        )
+
+    if not settings.monitoring_scheduler_enabled:
+        logger.info("monitoring scheduler disabled; cycles run only when triggered")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

@@ -21,7 +21,7 @@ from app.core.config import Settings
 from app.database import session as db_session
 from app.database.session import build_engine
 from app.main import create_app
-from app.models import Base
+from app.models import Base, Device
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -93,6 +93,7 @@ def make_client(
         merged = settings.model_copy(update=overrides)
         monkeypatch.setattr("app.api.routes.discovery.get_settings", lambda: merged)
         monkeypatch.setattr("app.api.routes.health.get_settings", lambda: merged)
+        monkeypatch.setattr("app.api.routes.monitoring.get_settings", lambda: merged)
         app = create_app(merged)
         return stack.enter_context(TestClient(app))
 
@@ -112,3 +113,43 @@ def client(make_client) -> TestClient:  # noqa: ANN001
 def simulated_client(make_client) -> TestClient:  # noqa: ANN001
     """API client with discovery in simulated mode (fixture data, no network)."""
     return make_client(discovery_mode="simulated", discovery_fixture="")
+
+
+@pytest.fixture()
+def monitoring_client(make_client) -> TestClient:  # noqa: ANN001
+    """API client with SIMULATED monitoring: scripted results, zero network I/O.
+
+    `monitor_implicit_icmp` stays at its shipped default so tests exercise the
+    path a real deployment takes.
+    """
+    return make_client(monitoring_mode="simulated", monitoring_scheduler_enabled=False)
+
+
+@pytest.fixture()
+def make_device(db: Session):  # noqa: ANN001, ANN201
+    """Create an inventory device with a deterministic MAC derived from its IP.
+
+    Monitoring never creates devices, so tests have to seed the inventory the way
+    discovery would.
+    """
+
+    def _make(
+        ip: str = "192.168.1.10",
+        *,
+        hostname: str | None = None,
+        is_gateway: bool = False,
+        mac: str | None = None,
+    ) -> Device:
+        octets = [int(part) for part in ip.split(".")]
+        derived_mac = mac or "aa:bb:cc:{:02x}:{:02x}:{:02x}".format(*octets[-3:])
+        device = Device(
+            mac_address=derived_mac,
+            ip_address=ip,
+            hostname=hostname,
+            is_gateway=is_gateway,
+        )
+        db.add(device)
+        db.commit()
+        return device
+
+    return _make

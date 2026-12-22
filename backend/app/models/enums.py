@@ -42,16 +42,52 @@ class EventType(StrEnum):
     DEVICE_SEEN_AGAIN = "DEVICE_SEEN_AGAIN"
     DEVICE_ONLINE = "DEVICE_ONLINE"
     DEVICE_UNREACHABLE = "DEVICE_UNREACHABLE"
+    DEVICE_RECOVERED = "DEVICE_RECOVERED"
     DEVICE_OFFLINE = "DEVICE_OFFLINE"
     DEVICE_DISAPPEARED = "DEVICE_DISAPPEARED"
     DEVICE_ADDRESS_CHANGED = "DEVICE_ADDRESS_CHANGED"
+    HIGH_LATENCY = "HIGH_LATENCY"
+    LATENCY_RECOVERED = "LATENCY_RECOVERED"
+    PACKET_LOSS_DETECTED = "PACKET_LOSS_DETECTED"
+    PACKET_LOSS_RECOVERED = "PACKET_LOSS_RECOVERED"
+    TCP_CHECK_FAILED = "TCP_CHECK_FAILED"
+    TCP_CHECK_RECOVERED = "TCP_CHECK_RECOVERED"
+    HTTP_CHECK_FAILED = "HTTP_CHECK_FAILED"
+    HTTP_CHECK_RECOVERED = "HTTP_CHECK_RECOVERED"
     SCAN_STARTED = "SCAN_STARTED"
     SCAN_COMPLETED = "SCAN_COMPLETED"
     SCAN_FAILED = "SCAN_FAILED"
+    MONITORING_CYCLE_COMPLETED = "MONITORING_CYCLE_COMPLETED"
+    MONITORING_CYCLE_FAILED = "MONITORING_CYCLE_FAILED"
     INCIDENT_OPENED = "INCIDENT_OPENED"
     INCIDENT_RESOLVED = "INCIDENT_RESOLVED"
     AUTOMATION_REQUESTED = "AUTOMATION_REQUESTED"
     AUTOMATION_EXECUTED = "AUTOMATION_EXECUTED"
+
+
+#: Every condition that has an opening and a closing event.
+#:
+#: Used to decide whether a condition is already reported: the newest event of
+#: the pair tells us, so a condition is "open" exactly when the newest of the two
+#: is the opening one. This keeps duplicate suppression stateless and therefore
+#: safe across restarts.
+CONDITION_EVENT_PAIRS: dict[EventType, EventType] = {
+    EventType.DEVICE_UNREACHABLE: EventType.DEVICE_RECOVERED,
+    EventType.HIGH_LATENCY: EventType.LATENCY_RECOVERED,
+    EventType.PACKET_LOSS_DETECTED: EventType.PACKET_LOSS_RECOVERED,
+    EventType.TCP_CHECK_FAILED: EventType.TCP_CHECK_RECOVERED,
+    EventType.HTTP_CHECK_FAILED: EventType.HTTP_CHECK_RECOVERED,
+}
+
+#: Event types produced by the monitoring subsystem, for scoped queries.
+MONITORING_EVENT_TYPES: frozenset[EventType] = frozenset(
+    {
+        *CONDITION_EVENT_PAIRS.keys(),
+        *CONDITION_EVENT_PAIRS.values(),
+        EventType.MONITORING_CYCLE_COMPLETED,
+        EventType.MONITORING_CYCLE_FAILED,
+    }
+)
 
 
 class Severity(StrEnum):
@@ -66,6 +102,36 @@ class MetricType(StrEnum):
     TCP_CONNECT_MS = "tcp_connect_ms"
     HTTP_RESPONSE_MS = "http_response_ms"
     SNMP_VALUE = "snmp_value"
+
+
+class ProbeType(StrEnum):
+    """Kind of check performed against a target."""
+
+    ICMP = "icmp"
+    TCP = "tcp"
+    HTTP = "http"
+    SNMP = "snmp"
+
+
+class ProbeStatus(StrEnum):
+    """How a single probe execution ended.
+
+    `TIMEOUT` and `FAILURE` are kept apart because they mean different things: a
+    timeout is silence, a failure is an active refusal (connection reset, port
+    closed, HTTP 500). Collapsing them would throw away exactly the distinction a
+    later diagnostic rule needs.
+    """
+
+    SUCCESS = "success"
+    FAILURE = "failure"
+    TIMEOUT = "timeout"
+    ERROR = "error"
+
+
+#: Probe kinds that a monitoring target may use today.
+SUPPORTED_PROBE_TYPES: frozenset[ProbeType] = frozenset(
+    {ProbeType.ICMP, ProbeType.TCP, ProbeType.HTTP}
+)
 
 
 class ObservationSource(StrEnum):

@@ -61,10 +61,34 @@ class Settings(BaseSettings):
     scan_timeout_seconds: int = Field(default=120, ge=5, le=1800)
 
     # --- monitoring --------------------------------------------------------
-    scan_interval_seconds: int = Field(default=300, ge=10)
+    # disabled  = no probes at all
+    # simulated = deterministic fake probe results; performs ZERO network I/O
+    # live      = real ICMP/TCP/HTTP probes, limited to NETWORK_CIDR
+    monitoring_mode: Literal["disabled", "simulated", "live"] = "disabled"
+    # The scheduler is off by default: probes should be started deliberately, not
+    # as a side effect of importing the app.
+    monitoring_scheduler_enabled: bool = False
     monitor_interval_seconds: int = Field(default=60, ge=5)
     monitor_ping_count: int = Field(default=3, ge=1, le=10)
-    monitor_ping_timeout_ms: int = Field(default=1000, ge=100, le=10_000)
+    monitor_timeout_ms: int = Field(default=1000, ge=100, le=60_000)
+    # Monitor every device that has an IP even without an explicit target row.
+    # Nothing is written to the database for these; they are resolved at runtime
+    # and reported as `implicit` so the inventory is never silently rewritten.
+    monitor_implicit_icmp: bool = True
+    # Binary used by the live ICMP probe only.
+    ping_path: str = "ping"
+
+    # --- monitoring thresholds --------------------------------------------
+    # Configurable, because "slow" and "lossy" are properties of the network,
+    # not constants. Hardcoding them is how a monitor becomes useless on a
+    # satellite link and noisy on a datacentre LAN.
+    monitor_latency_warning_ms: float = Field(default=150.0, ge=1)
+    monitor_packet_loss_warning_pct: float = Field(default=20.0, ge=0, le=100)
+    # Consecutive failed probes before a condition is reported. One dropped
+    # packet is not an outage.
+    monitor_failure_threshold: int = Field(default=3, ge=1, le=20)
+    # Consecutive successes needed to clear an open condition.
+    monitor_recovery_threshold: int = Field(default=1, ge=1, le=20)
 
     # --- integrations (declared, not yet wired) ---------------------------
     home_assistant_url: str = ""
@@ -153,6 +177,38 @@ class Settings(BaseSettings):
     def is_simulated_discovery(self) -> bool:
         """True when discovery is running from fixtures rather than the network."""
         return self.discovery_mode == "simulated"
+
+    @property
+    def monitoring_blocker(self) -> str | None:
+        """Why monitoring cannot run right now, or None if it can.
+
+        Mirrors `discovery_blocker`: the reason is produced once, in the layer
+        that owns the rule, and surfaced verbatim by the API.
+        """
+        if self.monitoring_mode == "disabled":
+            return (
+                "monitoring is disabled; set MONITORING_MODE to 'simulated' for fake "
+                "probe results or 'live' to probe an authorised network"
+            )
+        if self.monitoring_mode == "live" and not self.network_cidr:
+            return (
+                "live monitoring requires an authorised NETWORK_CIDR; refusing to probe "
+                "addresses that have not been explicitly declared"
+            )
+        return None
+
+    @property
+    def monitoring_allowed(self) -> bool:
+        return self.monitoring_blocker is None
+
+    @property
+    def is_simulated_monitoring(self) -> bool:
+        """True when probes are simulated rather than real.
+
+        Everything that decides "may this touch the network?" reads this property
+        instead of comparing strings at call sites.
+        """
+        return self.monitoring_mode == "simulated"
 
     @property
     def database_url_safe(self) -> str:

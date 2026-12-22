@@ -228,6 +228,242 @@ itself audit-worthy information.
 
 ---
 
+## Monitoring endpoints
+
+Monitoring endpoints never touch the network unless the server is explicitly configured
+for `live` mode with an authorised CIDR. In `simulated` mode every measurement is scripted
+and carries `simulated: true`. Background monitoring is described in
+[`monitoring.md`](monitoring.md).
+
+---
+
+## `GET /monitoring/status`
+
+Posture, scheduler state and how many conditions are open across the inventory.
+
+```json
+{
+  "mode": "simulated",
+  "enabled": true,
+  "blocker": null,
+  "simulated": true,
+  "interval_seconds": 60,
+  "timeout_ms": 1000,
+  "ping_count": 3,
+  "implicit_icmp": true,
+  "thresholds": {
+    "latency_warning_ms": 150.0,
+    "packet_loss_warning_pct": 20.0,
+    "failure_threshold": 3,
+    "recovery_threshold": 1
+  },
+  "targets": { "configured": 0, "enabled": 0, "devices": 6 },
+  "open_conditions": 1,
+  "open_conditions_by_type": { "DEVICE_UNREACHABLE": 1, "HIGH_LATENCY": 0 },
+  "scheduler": {
+    "enabled": false, "running": false, "interval_seconds": 60,
+    "cycles_completed": 0, "cycles_skipped": 0, "cycles_failed": 0,
+    "last_cycle_at": null, "last_error": null
+  },
+  "last_cycle_at": "2026-12-22T09:14:02Z",
+  "last_cycle_details": { "probes_succeeded": 6, "probes_failed": 0 }
+}
+```
+
+`blocker` is a sentence explaining why monitoring cannot run, produced by the layer that
+owns the rule rather than re-derived here.
+
+---
+
+## `GET /monitoring/config`
+
+Effective configuration **per device**, including implicit targets.
+
+```json
+{
+  "mode": "simulated", "simulated": true, "enabled": true, "blocker": null,
+  "interval_seconds": 60, "timeout_ms": 1000, "ping_count": 3, "implicit_icmp": true,
+  "thresholds": { "...": "..." },
+  "targets": [
+    {
+      "device_id": "…", "display_name": "router.lan", "probe_type": "icmp",
+      "enabled": true, "implicit": true, "port": null, "url": null,
+      "interval_seconds": 60, "timeout_ms": 1000, "target_id": null
+    }
+  ]
+}
+```
+
+`implicit: true` means the target was derived from the inventory and is **not** a database
+row — monitoring never writes to `devices` or invents configuration silently.
+
+---
+
+## `PATCH /monitoring/config`
+
+Create or update per-device targets. Idempotent per `(device_id, probe_type)`.
+
+```json
+{
+  "targets": [
+    { "device_id": "…", "probe_type": "tcp", "port": 443, "interval_seconds": 120 }
+  ]
+}
+```
+
+Returns the full configuration (as `GET /monitoring/config`) so the client need not re-read.
+
+**422 — invalid target.** Explicit validation with a readable sentence:
+
+| Case | Detail |
+| --- | --- |
+| `probe_type: "tcp"` without `port` | "TCP targets require a port" |
+| `probe_type: "snmp"` | "snmp probes are not implemented yet; supported: \['http', 'icmp', 'tcp'\]" |
+| `url: "ftp://…"` | "url must start with http:// or https://" |
+| `interval_seconds: 1` | "interval_seconds must be at least 5" |
+| unknown `device_id` | "device … not found" |
+| `targets: []` | rejected by the schema (min 1 item) |
+
+In `live` mode an HTTP target must use an IP literal, because a hostname can resolve
+outside the authorised network.
+
+---
+
+## `POST /monitoring/cycle`
+
+Runs one cycle **inside the request** and returns its result. It is synchronous, it says so
+(`execution: "synchronous"`), and it returns **200**. It does not return `202`: there is no
+job queue behind it, and pretending otherwise would force clients to poll an endpoint that
+does not exist.
+
+```json
+{
+  "execution": "synchronous",
+  "mode": "simulated",
+  "simulated": true,
+  "started_at": "2026-12-22T09:20:00Z",
+  "finished_at": "2026-12-22T09:20:00.041Z",
+  "duration_ms": 41.0,
+  "targets_total": 6, "targets_probed": 6, "targets_skipped": 0,
+  "probes_succeeded": 5, "probes_failed": 1, "probes_errored": 0,
+  "metrics_written": 11,
+  "events": [ { "event_type": "DEVICE_UNREACHABLE", "message": "…", "details": {} } ],
+  "errors": []
+}
+```
+
+An optional body stages a scenario. **Simulated mode only** — in `live` mode the request is
+rejected with `409`, so real monitoring can never be made to report fabricated results:
+
+```json
+{ "simulate": { "192.168.1.50": "unreachable" } }
+```
+
+Accepted outcomes: `ok`, `slow`, `lossy`, `unreachable`, `refused`, `http_error`. The map
+is keyed by IP address and applies to every probe targeting it.
+
+**409 — monitoring unavailable.** `MONITORING_MODE=disabled`, or `live` without an
+authorised `NETWORK_CIDR`. The `detail` is the blocker sentence.
+
+**502 — the cycle could not be persisted.** The transaction is rolled back; a cycle that
+stored nothing never reports success.
+
+---
+
+## `GET /monitoring/events`
+
+Monitoring events only — discovery events are excluded by construction, and asking for one
+explicitly returns `422`.
+
+| Query | Meaning |
+| --- | --- |
+| `device_id` | restrict to one device |
+| `event_type` | one monitoring type, e.g. `DEVICE_UNREACHABLE` |
+| `since`, `until` | ISO-8601 bounds on `occurred_at` |
+| `limit` (1–500), `offset` | pagination |
+
+```json
+{
+  "total": 1, "count": 1, "limit": 100, "offset": 0,
+  "items": [
+    {
+      "id": "…", "device_id": "…", "event_type": "DEVICE_UNREACHABLE",
+      "severity": "warning", "source": "icmp",
+      "occurred_at": "2026-12-22T09:20:00Z",
+      "message": "printer failed 3 consecutive ICMP probe(s) (timeout)",
+      "details": {
+        "probe_type": "icmp", "consecutive_failures": 3, "failure_threshold": 3,
+        "confidence": "medium",
+        "limitation": "A failed probe proves this check failed, not that the device is down; …"
+      }
+    }
+  ]
+}
+```
+
+---
+
+## `GET /devices/{id}/metrics`
+
+Stored measurements, newest first.
+
+| Query | Meaning |
+| --- | --- |
+| `metric_type` | e.g. `ping_latency_ms` |
+| `since`, `until` | time range; `since > until` returns `422` |
+| `limit` (1–1000), `offset` | pagination |
+
+```json
+{
+  "device_id": "…", "total": 42, "count": 2, "limit": 2, "offset": 0,
+  "items": [
+    {
+      "id": "…", "device_id": "…", "metric_type": "ping_latency_ms",
+      "value": 11.0, "unit": "ms", "source": "icmp", "probe_status": "success",
+      "details": { "probe_type": "icmp", "simulated": true, "packets_received": 3 },
+      "recorded_at": "2026-12-22T09:20:00Z"
+    }
+  ]
+}
+```
+
+`probe_status` is part of every row: a failed probe is stored, not omitted. **404** when the
+device does not exist.
+
+---
+
+## `GET /devices/{id}/monitoring`
+
+Derived health over a window (`window_seconds`, default 3600, 60–604800).
+
+```json
+{
+  "device_id": "…", "display_name": "printer", "window_seconds": 3600,
+  "since": "2026-12-22T08:20:00Z",
+  "probes": {
+    "icmp": {
+      "probe_type": "icmp",
+      "probes_total": 4,
+      "counts": { "success": 2, "failure": 0, "timeout": 2, "error": 0 },
+      "availability_pct": 50.0,
+      "latency_ms": { "min": 10.0, "max": 11.0, "avg": 10.5,
+                      "median": 10.5, "p95": 11.0, "samples": 2 },
+      "packet_loss_pct": { "avg": 50.0, "max": 100.0,
+                           "successful_probes": 2, "failed_probes": 2 },
+      "last_probe_at": "2026-12-22T09:20:00Z"
+    }
+  },
+  "open_conditions": ["DEVICE_UNREACHABLE"],
+  "thresholds": { "latency_warning_ms": 150.0, "packet_loss_warning_pct": 20.0,
+                  "failure_threshold": 3, "recovery_threshold": 1 }
+}
+```
+
+`availability_pct` excludes `error` probes: they measure the monitor, not the device. It is
+`null` when nothing was attempted — not `0`, which would claim a total outage.
+
+---
+
 ## Planned endpoints
 
 These are specified but not implemented. They are listed so the contract is fixed before
@@ -235,8 +471,6 @@ the code exists.
 
 | Method | Endpoint | Returns |
 | --- | --- | --- |
-| GET | `/events` | paginated timeline, `from`/`to`/`device_id`/`type` |
-| GET | `/metrics/{device_id}` | time series, `metric_type` + window |
 | GET | `/incidents` | open incidents, newest first |
 | GET | `/diagnostics/{incident_id}` | findings, evidence, confidence, next steps |
 | POST | `/diagnostics/run` | evaluate rules for one device or network-wide |

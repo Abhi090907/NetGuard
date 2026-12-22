@@ -30,6 +30,32 @@ This is enforced in four places:
 it reads a JSON fixture and performs zero network I/O. Its results are marked
 `simulated: true` in the API response and in every stored event.
 
+### Monitoring has its own gates
+
+Monitoring sends packets, so it cannot inherit discovery's rules by accident. It repeats
+them, and adds two that only make sense for active probes:
+
+1. `Settings.monitoring_blocker` is non-null when monitoring is disabled, or when `live`
+   mode has no authorised CIDR.
+2. `build_probes` raises `MonitoringDisabledError` rather than returning probes, so no code
+   path probes while unauthorised.
+3. Every real probe **re-checks the target address** against `NETWORK_CIDR` before acting
+   and raises `UnauthorisedTargetError` otherwise. Configuration is validated on write, but
+   a direct database edit must not be able to aim a probe at `8.8.8.8`.
+4. **Hostnames are refused** in live mode: a DNS answer can point outside the authorised
+   range, so only IP literals are accepted for HTTP targets.
+5. **HTTP probes ignore proxy environment variables and refuse redirects.** A corporate
+   proxy would send monitoring traffic off-host, and a redirect could point anywhere.
+6. **The API cannot inject results into live monitoring.** `POST /monitoring/cycle` with a
+   `simulate` body returns `409` unless the mode is `simulated`, so live evidence can never
+   be fabricated through the interface.
+
+`simulated` monitoring performs no network I/O at all: the module imports no transport, and
+a test asserts that against its source. There is no fallback from simulated to real.
+
+Monitoring never writes to the `devices` table, so a probe — or a bug in one — cannot alter
+the record of what discovery observed.
+
 ## 2. Network surface
 
 - Development services bind `127.0.0.1`, never `0.0.0.0`.
@@ -75,6 +101,9 @@ reference, and outcome. The audit log is append-only.
 | Threat | Mitigation |
 | --- | --- |
 | Scanner aimed at the wrong network | private-CIDR validation, discovery disabled by default |
+| Probe aimed at the wrong network | monitoring disabled by default, CIDR re-checked at every probe, hostnames refused |
+| Monitoring makes the network worse | bounded timeouts, sequential probes, configurable interval floor, no packet flooding |
+| Fabricated "evidence" in a live deployment | simulation overrides rejected outside simulated mode; `simulated` flag stored on every row |
 | Secret leaked through logs | masking, structured logging, no secrets in `extra` |
 | Secret leaked through Git | `.gitignore` covers `.env`, keys, databases |
 | Malicious device on the LAN | it is observed, never trusted; kind is inferred, never asserted |

@@ -89,6 +89,11 @@ class Device(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    monitor_targets: Mapped[list["MonitorTarget"]] = relationship(  # noqa: F821
+        back_populates="device",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
     @property
     def display_name(self) -> str:

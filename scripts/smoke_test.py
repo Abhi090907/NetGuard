@@ -8,8 +8,13 @@ local development server. Run it after starting uvicorn:
 Exit code 0 means every assertion held. This proves a live process serves the
 documented contract, as opposed to an in-process TestClient.
 
-The scan exercised here runs in `simulated` mode, which reads a bundled JSON
-fixture and performs no network I/O.
+Both exercised modes are non-networking: `DISCOVERY_MODE=simulated` reads a
+bundled JSON fixture, and `MONITORING_MODE=simulated` returns scripted probe
+results. Neither performs network I/O. Start the server with both set:
+
+    set DISCOVERY_MODE=simulated
+    set MONITORING_MODE=simulated
+    .venv\\Scripts\\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 """
 
 from __future__ import annotations
@@ -29,28 +34,45 @@ def _opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def _request(path: str, method: str = "GET") -> tuple[int, dict[str, str], str]:
+def _request(
+    path: str,
+    method: str = "GET",
+    payload: dict | None = None,
+) -> tuple[int, dict[str, str], str]:
+    body = None if payload is None else json.dumps(payload).encode("utf-8")
+    headers = {"Accept": "*/*"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+
     request = urllib.request.Request(
         f"{BASE_URL}{path}",
         method=method,
-        headers={"Accept": "*/*"},
-        data=b"" if method == "POST" else None,
+        headers=headers,
+        data=body if body is not None else (b"" if method == "POST" else None),
     )
     try:
         with _opener().open(request, timeout=TIMEOUT_SECONDS) as response:
-            headers = {name.lower(): value for name, value in response.headers.items()}
-            return response.status, headers, response.read().decode("utf-8")
+            response_headers = {
+                name.lower(): value for name, value in response.headers.items()
+            }
+            return response.status, response_headers, response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:  # non-2xx still returns a body
-        headers = {name.lower(): value for name, value in (exc.headers or {}).items()}
-        return exc.code, headers, exc.read().decode("utf-8")
+        response_headers = {
+            name.lower(): value for name, value in (exc.headers or {}).items()
+        }
+        return exc.code, response_headers, exc.read().decode("utf-8")
 
 
 def get(path: str) -> tuple[int, dict[str, str], str]:
     return _request(path, "GET")
 
 
-def post(path: str) -> tuple[int, dict[str, str], str]:
-    return _request(path, "POST")
+def post(path: str, payload: dict | None = None) -> tuple[int, dict[str, str], str]:
+    return _request(path, "POST", payload)
+
+
+def patch(path: str, payload: dict) -> tuple[int, dict[str, str], str]:
+    return _request(path, "PATCH", payload)
 
 
 def _json(body: str) -> dict:
@@ -162,6 +184,133 @@ def main() -> int:
     c.check("unknown route returns 404", status == 404, f"(got {status})")
     status, _, _ = get("/api/v1/devices/not-a-uuid")
     c.check("malformed device id returns 422", status == 422, f"(got {status})")
+
+    # --- Phase 3: monitoring posture --------------------------------------
+    print("monitoring posture")
+    status, _, body = get("/api/v1/monitoring/status")
+    monitoring = _json(body)
+    c.check("GET /api/v1/monitoring/status returns 200", status == 200, f"(got {status})")
+    c.check("monitoring mode is simulated", monitoring.get("mode") == "simulated")
+    c.check("monitoring is enabled", monitoring.get("enabled") is True)
+    c.check("scheduler is not running", monitoring.get("scheduler", {}).get("running") is False)
+
+    status, _, body = get("/api/v1/monitoring/config")
+    config = _json(body)
+    c.check("GET /api/v1/monitoring/config returns 200", status == 200, f"(got {status})")
+    c.check("config lists a target per addressable device", len(config.get("targets", [])) >= 1)
+    c.check(
+        "implicit targets are marked as such",
+        any(target.get("implicit") for target in config.get("targets", [])),
+    )
+
+    # --- a synchronous cycle ----------------------------------------------
+    print("monitoring cycle (synchronous, simulated)")
+    status, _, body = post("/api/v1/monitoring/cycle")
+    cycle = _json(body)
+    c.check("POST /api/v1/monitoring/cycle returns 200", status == 200, f"(got {status})")
+    c.check("cycle reports synchronous execution", cycle.get("execution") == "synchronous")
+    c.check("cycle probed at least one target", cycle.get("targets_probed", 0) >= 1)
+    c.check("cycle wrote measurements", cycle.get("metrics_written", 0) >= 1)
+    c.check("cycle is labelled simulated", cycle.get("simulated") is True)
+
+    schema_paths = _json(get("/api/v1/openapi.json")[2]).get("paths", {})
+    for path in (
+        "/api/v1/monitoring/status",
+        "/api/v1/monitoring/cycle",
+        "/api/v1/monitoring/events",
+        "/api/v1/monitoring/config",
+    ):
+        c.check(f"{path} is documented", path in schema_paths)
+    cycle_responses = schema_paths.get("/api/v1/monitoring/cycle", {}).get("post", {}).get(
+        "responses", {}
+    )
+    c.check("cycle documents 200, not 202", "200" in cycle_responses and "202" not in cycle_responses)
+
+    # --- metrics persistence ----------------------------------------------
+    print("metrics persistence")
+    if items:
+        device_id, device_ip = items[0]["id"], items[0].get("ip_address")
+
+        status, _, body = get(f"/api/v1/devices/{device_id}/metrics")
+        metrics = _json(body)
+        c.check("GET device metrics returns 200", status == 200, f"(got {status})")
+        c.check("metrics were persisted", metrics.get("total", 0) >= 1)
+        c.check(
+            "every metric carries a probe status",
+            all(item.get("probe_status") for item in metrics.get("items", [])),
+        )
+        c.check(
+            "metrics carry a source",
+            all(item.get("source") for item in metrics.get("items", [])),
+        )
+
+        status, _, body = get(f"/api/v1/devices/{device_id}/monitoring")
+        summary = _json(body)
+        c.check("GET device monitoring summary returns 200", status == 200, f"(got {status})")
+        c.check("summary includes ICMP statistics", "icmp" in summary.get("probes", {}))
+        c.check(
+            "availability is a percentage",
+            0 <= (summary.get("probes", {}).get("icmp", {}).get("availability_pct") or -1) <= 100,
+        )
+
+        # --- failure, duplicate suppression and recovery -------------------
+        if device_ip:
+            print("failure and recovery")
+            for _ in range(3):
+                post("/api/v1/monitoring/cycle", {"simulate": {device_ip: "unreachable"}})
+
+            status, _, body = get(
+                f"/api/v1/monitoring/events?device_id={device_id}&event_type=DEVICE_UNREACHABLE"
+            )
+            unreachable = _json(body)
+            c.check(
+                "repeated outages produce exactly one DEVICE_UNREACHABLE",
+                unreachable.get("total") == 1,
+                f"(got {unreachable.get('total')})",
+            )
+
+            post("/api/v1/monitoring/cycle", {"simulate": {device_ip: "ok"}})
+            status, _, body = get(
+                f"/api/v1/monitoring/events?device_id={device_id}&event_type=DEVICE_RECOVERED"
+            )
+            c.check("recovery emits DEVICE_RECOVERED", _json(body).get("total") == 1)
+
+            status, _, body = get(f"/api/v1/devices/{device_id}/monitoring")
+            c.check(
+                "no condition remains open after recovery",
+                _json(body).get("open_conditions") == [],
+            )
+
+    # --- configuration updates --------------------------------------------
+    print("configuration updates")
+    if items:
+        status, _, body = patch(
+            "/api/v1/monitoring/config",
+            {"targets": [{"device_id": items[0]["id"], "probe_type": "tcp", "port": 443}]},
+        )
+        c.check("PATCH /api/v1/monitoring/config returns 200", status == 200, f"(got {status})")
+        c.check(
+            "TCP target is stored",
+            any(
+                target.get("probe_type") == "tcp"
+                for target in _json(body).get("targets", [])
+            ),
+        )
+
+        status, _, _ = patch(
+            "/api/v1/monitoring/config",
+            {"targets": [{"device_id": items[0]["id"], "probe_type": "tcp"}]},
+        )
+        c.check("TCP target without a port is rejected", status == 422, f"(got {status})")
+
+        status, _, _ = patch(
+            "/api/v1/monitoring/config",
+            {"targets": [{"device_id": UNKNOWN_DEVICE, "probe_type": "icmp"}]},
+        )
+        c.check("unknown device is rejected", status == 422, f"(got {status})")
+
+    status, _, _ = get("/api/v1/monitoring/events?event_type=DEVICE_DISCOVERED")
+    c.check("non-monitoring event filter is rejected", status == 422, f"(got {status})")
 
     print(f"\n{c.passed} passed, {len(c.failures)} failed")
     for failure in c.failures:

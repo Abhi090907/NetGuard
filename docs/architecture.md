@@ -90,15 +90,51 @@ Two consequences that will matter later:
 See [`network-discovery.md`](network-discovery.md) for modes, parser filtering rules and
 the semantics of "disappeared".
 
+## From measurements to conditions (implemented, Phase 3)
+
+Monitoring keeps the same one-way dependency, with probes as the pluggable end:
+
+```text
+app/monitoring (Probe protocol, simulated + real probes, thresholds)
+        │  ProbeOutcome
+        ▼
+app/services/monitoring.run_cycle
+        │
+        ├──▶ metrics  (one row per measurement, with probe_status + details)
+        └──▶ events   (threshold transitions, deduplicated, with recovery)
+```
+
+`app/monitoring` performs no database access. `run_cycle` performs no I/O beyond calling
+probes. The two facts that make the layer testable are:
+
+- **Probes are injected.** `run_cycle(session, settings, probes=...)` means a test supplies
+  scripted outcomes and the entire pipeline — persistence, thresholds, dedupe, recovery —
+  runs without a socket.
+- **State is derived, not cached.** Whether a condition is open is read from the newest
+  event of its pair, and consecutive-failure counts are read from stored metrics. There is
+  no in-memory flag to lose on restart, and no way for a flag to disagree with the log.
+
+The scheduler adds one thread and nothing else: no queue, no broker, no worker pool. Its
+only job is to call `run_cycle` on a tick, holding a non-blocking lock so a slow cycle
+delays monitoring instead of duplicating it.
+
+See [`monitoring.md`](monitoring.md) for probe semantics, thresholds and the limits of the
+evidence.
+
 ## Layer 3 — Evidence
 
-PostgreSQL is the system of record. The Phase 1 schema:
+PostgreSQL is the system of record. The schema after Phase 3:
 
 - `devices` — identity (MAC preferred, IP never treated as identity), inferred kind,
-  observed status, first/last seen.
+  observed status, first/last seen. Written by inventory reconciliation only; monitoring
+  never touches it.
 - `events` — immutable, attributed to a source (`arp`, `icmp`, `nmap`, …), optionally
   device-scoped. Network-wide events carry a NULL `device_id`.
-- `metrics` — narrow (one row per value) so new probe types need no migration.
+- `metrics` — narrow (one row per value) so new probe types need no migration. Carries
+  `probe_status` (success / failure / timeout / error) and a `details` JSON column for
+  non-numeric evidence: status codes, error text, packet counts, `simulated`.
+- `monitor_targets` — per-device monitoring configuration; nullable overrides that inherit
+  from application settings rather than duplicating them.
 
 Later phases add `incidents`, `diagnostic_evidence`, `diagnostic_reports`,
 `automation_policies`, `automation_executions`, `audit_logs`.
@@ -128,3 +164,8 @@ process (or a container with deliberate host networking), not a service behind N
   `/health/ready`, and logs the reason. It does not crash-loop.
 - `/health` never queries the database, so liveness and readiness fail independently.
 - Unhandled exceptions are logged with a request id and returned as structured JSON.
+- A monitoring cycle isolates every probe: one probe raising cannot abort the cycle or the
+  scheduler loop. The failure is recorded as `ProbeStatus.ERROR` in a metric row, counted
+  as `cycles_failed` if it prevents persistence, and logged with the target key.
+- A failed probe does **not** become a device condition until it repeats beyond the
+  configured threshold, and never when the failure is the monitor's own.

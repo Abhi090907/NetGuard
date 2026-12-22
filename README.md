@@ -125,8 +125,15 @@ Edit `.env`. Three settings matter most:
 - `DATABASE_URL` — PostgreSQL for real use, or `sqlite:///./netguard_dev.db` locally.
 - `DISCOVERY_MODE` — `disabled` (default), `simulated` (fixture data, no network), or
   `live` (needs an authorised CIDR).
-- `NETWORK_CIDR` — **leave empty** until you are on a network you own. `live` mode refuses
-  to scan while this is empty, and public ranges are rejected.
+- `MONITORING_MODE` — `disabled` (default), `simulated` (scripted probe results, no
+  network), or `live` (real ICMP/TCP/HTTP probes, needs an authorised CIDR).
+- `NETWORK_CIDR` — **leave empty** until you are on a network you own. `live` discovery
+  refuses to scan while this is empty, `live` monitoring refuses to probe, and public
+  ranges are rejected.
+
+Thresholds are configuration, not constants: `MONITOR_LATENCY_WARNING_MS`,
+`MONITOR_PACKET_LOSS_WARNING_PCT`, `MONITOR_FAILURE_THRESHOLD` and
+`MONITOR_RECOVERY_THRESHOLD`. See [`docs/monitoring.md`](docs/monitoring.md).
 
 ### Create the schema
 
@@ -146,6 +153,7 @@ cd backend
 - Liveness: <http://127.0.0.1:8000/api/v1/health>
 - Readiness: <http://127.0.0.1:8000/api/v1/health/ready>
 - Discovery posture: <http://127.0.0.1:8000/api/v1/discovery/status>
+- Monitoring posture: <http://127.0.0.1:8000/api/v1/monitoring/status>
 
 ### See the inventory work without scanning anything
 
@@ -157,11 +165,35 @@ curl.exe -X POST http://127.0.0.1:8000/api/v1/discovery/scan
 curl.exe http://127.0.0.1:8000/api/v1/devices
 ```
 
+### See monitoring work without probing anything
+
+With `MONITORING_MODE=simulated`, probes return scripted results instead of touching the
+network. One cycle measures every device, stores metrics and evaluates thresholds; the
+`simulate` field lets you stage a failure and a recovery on demand:
+
+```powershell
+# one synchronous cycle: probes, metrics, events
+curl.exe -X POST http://127.0.0.1:8000/api/v1/monitoring/cycle
+
+# stage an outage for one address, three times, to cross the failure threshold
+curl.exe -X POST http://127.0.0.1:8000/api/v1/monitoring/cycle `
+  -H "Content-Type: application/json" -d '{\"simulate\":{\"192.168.1.50\":\"unreachable\"}}'
+
+curl.exe "http://127.0.0.1:8000/api/v1/monitoring/events?event_type=DEVICE_UNREACHABLE"
+
+# and bring it back
+curl.exe -X POST http://127.0.0.1:8000/api/v1/monitoring/cycle `
+  -H "Content-Type: application/json" -d '{\"simulate\":{\"192.168.1.50\":\"ok\"}}'
+```
+
+**Simulated numbers are not measurements.** They are deterministic functions of the target
+address, labelled `simulated: true` in every metric and event.
+
 ### Verify
 
 ```powershell
 cd backend
-.venv\Scripts\python.exe -m pytest            # 114 tests
+.venv\Scripts\python.exe -m pytest            # 215 tests
 .venv\Scripts\python.exe -m ruff check .      # lint
 .venv\Scripts\python.exe ..\scripts\smoke_test.py   # against the running server
 ```
@@ -178,8 +210,13 @@ cd backend
 | GET | `/api/v1/devices/{id}` | Device detail | implemented |
 | GET | `/api/v1/discovery/status` | Discovery mode, authorisation and last scan | implemented |
 | POST | `/api/v1/discovery/scan` | Run a scan; 409 if not authorised | implemented |
-| GET | `/api/v1/events` | Event timeline | Phase 3 |
-| GET | `/api/v1/metrics/{id}` | Device metrics | Phase 3 |
+| GET | `/api/v1/monitoring/status` | Monitoring mode, scheduler state, open conditions | implemented |
+| GET | `/api/v1/monitoring/config` | Effective per-device monitoring configuration | implemented |
+| PATCH | `/api/v1/monitoring/config` | Create or update monitoring targets | implemented |
+| POST | `/api/v1/monitoring/cycle` | Run one cycle **synchronously** (200, not 202) | implemented |
+| GET | `/api/v1/monitoring/events` | Monitoring events, paginated | implemented |
+| GET | `/api/v1/devices/{id}/metrics` | Stored measurements, filterable by type and time | implemented |
+| GET | `/api/v1/devices/{id}/monitoring` | Availability, latency and loss statistics | implemented |
 | GET | `/api/v1/incidents` | Active incidents | Phase 4 |
 | GET | `/api/v1/diagnostics/{id}` | Diagnostic report | Phase 4 |
 
@@ -192,6 +229,8 @@ cd backend
 Full contracts, including error shapes and the reasoning behind the status codes, are in
 [`docs/api.md`](docs/api.md). How discovery works — modes, identity rules and what
 "disappeared" actually claims — is in [`docs/network-discovery.md`](docs/network-discovery.md).
+How monitoring works — probes, thresholds, event lifecycle and the limits of the evidence —
+is in [`docs/monitoring.md`](docs/monitoring.md).
 
 ---
 
@@ -203,6 +242,16 @@ Full contracts, including error shapes and the reasoning behind the status codes
   `DISCOVERY_MAX_HOSTS`.
 - **Simulated data is always labelled.** Fixture scans carry `simulated: true` in the API
   response and in every event's `details`, so demo data cannot masquerade as observation.
+  The same holds for simulated probes: every metric row records `simulated: true`.
+- **Monitoring is off by default.** `MONITORING_MODE=disabled`; the scheduler is opt-in via
+  `MONITORING_SCHEDULER_ENABLED`. `live` mode additionally requires an authorised
+  `NETWORK_CIDR`, refuse any target outside it at the probe boundary, refuses hostnames
+  (which could resolve elsewhere), and does not follow HTTP redirects or use a proxy.
+- **A failed probe is not proof of an outage.** Probe failures are recorded as evidence;
+  only a configurable run of consecutive failures opens `DEVICE_UNREACHABLE`, and the
+  event says in its own `details` what it does and does not prove.
+- **A broken monitor is not a broken device.** Probe errors are excluded from availability
+  and never open a device condition.
 - **Scanners are invoked without a shell.** Nmap and `arp` run through argv lists with
   `shell=False`; no network-supplied string reaches a command line.
 - **Nothing is exposed to the LAN.** The server binds `127.0.0.1`.
@@ -236,8 +285,9 @@ See [`docs/security.md`](docs/security.md).
 | --- | --- | --- |
 | 1 | Backend foundation: config, logging, models, migrations, health, tests | **done** |
 | 2 | Discovery abstractions, parsers, device inventory, disappearance detection | **done** |
-| 3 | Continuous monitoring, latency, packet loss, events, native collector | next |
-| 4 | Deterministic diagnostic engine and incidents | pending |
+| 3 | Monitoring: probes, metrics, thresholds, events, scheduler | **done** |
+| 3b | Native collector as a separate process | pending |
+| 4 | Deterministic diagnostic engine and incidents | next |
 | 5 | React dashboard | pending |
 | 6 | Docker Compose deployment | pending |
 | 7 | Auth, audit trail, backups | pending |
