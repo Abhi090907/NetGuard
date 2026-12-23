@@ -13,10 +13,11 @@ The first distinction that matters: NetGuard separates *"a device did not answer
 from *"a device is off"*. Those are different claims, and most monitoring tools conflate
 them.
 
-> **Project status: Phase 4 of 7 complete.**
+> **Project status: Phase 5 of 7 complete.**
 > The backend API, data model, migrations, discovery pipeline, device inventory, continuous
-> monitoring, incident management and the deterministic diagnostic engine are implemented
-> and verified. The dashboard, containers and authentication are **not** implemented yet.
+> monitoring, incident management, the deterministic diagnostic engine **and the React
+> dashboard** are implemented and verified. Containers and authentication are **not**
+> implemented yet.
 >
 > **Nothing in this repository scans a real network by default.** Discovery ships
 > `disabled`; the `simulated` mode used for development reads a JSON fixture and performs
@@ -82,7 +83,7 @@ netguard/
 | ORM / migrations | SQLAlchemy 2.x (sync, psycopg3), Alembic | implemented |
 | Tests | pytest, httpx | implemented |
 | Discovery | Nmap (`-sn`) + ARP cache, behind a scanner interface | implemented (simulated mode; `live` gated) |
-| Dashboard | React + TypeScript + Vite + Tailwind | **not implemented** |
+| Dashboard | React 19 + TypeScript + Vite + Tailwind v4 + Recharts + Framer Motion | implemented (Phase 5) |
 | Packaging | Docker, Docker Compose | **not implemented** |
 
 Deliberately absent for now: LLM-based diagnosis, Kubernetes, Prometheus, Celery.
@@ -154,6 +155,19 @@ cd backend
 - Readiness: <http://127.0.0.1:8000/api/v1/health/ready>
 - Discovery posture: <http://127.0.0.1:8000/api/v1/discovery/status>
 - Monitoring posture: <http://127.0.0.1:8000/api/v1/monitoring/status>
+
+### Run the dashboard (Phase 5)
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Open <http://127.0.0.1:5173>. The dev server proxies `/api/*` to
+`http://127.0.0.1:8000` by default — point it elsewhere with a local
+`frontend/.env` (`VITE_PROXY_TARGET`). See [`frontend/README.md`](frontend/README.md)
+for the full page map, scripts and design notes.
 
 ### See the inventory work without scanning anything
 
@@ -331,8 +345,8 @@ See [`docs/security.md`](docs/security.md).
 | 3 | Monitoring: probes, metrics, thresholds, events, scheduler | **done** |
 | 3b | Native collector as a separate process | pending |
 | 4 | Deterministic diagnostic engine, evidence, incidents | **done** |
-| 5 | React dashboard | next |
-| 6 | Docker Compose deployment | pending |
+| 5 | React dashboard | **done** |
+| 6 | Docker Compose deployment | next |
 | 7 | Auth, audit trail, backups | pending |
 
 ## Licence
