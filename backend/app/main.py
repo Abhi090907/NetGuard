@@ -59,6 +59,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.warning("database not reachable at startup", extra={"error": error})
 
     _log_monitoring_posture(settings)
+    _log_automation_posture(settings)
 
     scheduler: MonitoringScheduler | None = None
     if settings.monitoring_scheduler_enabled and settings.monitoring_allowed:
@@ -109,6 +110,22 @@ def _log_monitoring_posture(settings: Settings) -> None:
 
     if not settings.monitoring_scheduler_enabled:
         logger.info("monitoring scheduler disabled; cycles run only when triggered")
+
+
+def _log_automation_posture(settings: Settings) -> None:
+    if not settings.automation_engine_enabled:
+        logger.info(
+            "automation engine disabled; enabled policies propose nothing until "
+            "AUTOMATION_ENGINE_ENABLED=true, and every action still requires "
+            "approval plus an explicit execution call"
+        )
+    else:
+        logger.info(
+            "automation engine enabled",
+            extra={
+                "approval_ttl_seconds": settings.automation_approval_ttl_seconds,
+            },
+        )
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

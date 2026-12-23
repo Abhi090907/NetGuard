@@ -209,11 +209,16 @@ def run_cycle(
     overrides: dict[str, SimulatedResponse] | None = None,
     now: datetime | None = None,
     respect_intervals: bool = False,
+    evaluate_automations: bool = True,
 ) -> CycleResult:
     """Run one monitoring cycle and persist its evidence.
 
     Synchronous by design. The caller owns the transaction; the scheduler commits,
     the API route commits after a successful request.
+
+    `evaluate_automations` lets an action that runs its own cycle (the
+    `run_monitoring_cycle` automation) opt out of feeding the trigger engine:
+    the action's probes are verification, not new trigger signals.
     """
     started_at = now or utcnow()
     active_probes = probes or build_probes(settings, overrides=overrides)
@@ -272,6 +277,14 @@ def run_cycle(
     result.finished_at = utcnow() if now is None else started_at
     _record_cycle_event(session, result)
     session.flush()
+
+    if evaluate_automations and result.events:
+        # The automation subsystem proposes actions; it never modifies the
+        # cycle's evidence. `evaluate_triggers` swallows its own errors so a
+        # broken automation configuration can never fail a monitoring cycle.
+        from app.automations.engine import evaluate_triggers
+
+        evaluate_triggers(session, settings, monitoring_events=result.events)
 
     logger.info(
         "monitoring cycle finished",

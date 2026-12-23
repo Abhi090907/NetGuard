@@ -252,6 +252,15 @@ def run_investigation(
             now=context.window_end,
         )
 
+    if sync.created:
+        # Newly opened incidents can match automation policies. This creates
+        # PENDING_APPROVAL runs only — nothing executes on detection — and the
+        # engine swallows its own errors so a broken automation policy can
+        # never break an investigation.
+        from app.automations.engine import evaluate_triggers
+
+        evaluate_triggers(session, settings, incident_opened=sync.created[0])
+
     logger.info(
         "investigation completed",
         extra={

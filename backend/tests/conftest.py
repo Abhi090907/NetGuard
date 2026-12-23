@@ -95,6 +95,10 @@ def make_client(
         monkeypatch.setattr("app.api.routes.health.get_settings", lambda: merged)
         monkeypatch.setattr("app.api.routes.monitoring.get_settings", lambda: merged)
         monkeypatch.setattr("app.api.routes.diagnostics.get_settings", lambda: merged)
+        # Phase 6 route modules resolve settings through the same pattern.
+        monkeypatch.setattr("app.api.routes.automations.get_settings", lambda: merged)
+        monkeypatch.setattr("app.api.routes.approvals.get_settings", lambda: merged)
+        monkeypatch.setattr("app.api.routes.notifications.get_settings", lambda: merged)
         app = create_app(merged)
         return stack.enter_context(TestClient(app))
 

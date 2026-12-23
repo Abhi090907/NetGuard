@@ -275,3 +275,145 @@ class EvidenceKind(StrEnum):
     EVENT = "event"
     METRIC = "metric"
     DEVICE = "device"
+
+
+# ---------------------------------------------------------------------------
+# Phase 6: automations, approvals, notifications, audit
+# ---------------------------------------------------------------------------
+
+
+class RiskLevel(StrEnum):
+    """How much damage an approved action could do if it misbehaves.
+
+    Phase 6 actions are all simulated, so every risk here is *design* risk:
+    what the action would mean when a real implementation replaces the
+    simulation. The level drives notification severity and the urgency an
+    approver should bring.
+    """
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
+RISK_RANK: dict[RiskLevel, int] = {
+    RiskLevel.LOW: 0,
+    RiskLevel.MEDIUM: 1,
+    RiskLevel.HIGH: 2,
+}
+
+
+#: Severity attached to the notification about a pending approval, by risk.
+RISK_NOTIFICATION_SEVERITY: dict[RiskLevel, Severity] = {
+    RiskLevel.LOW: Severity.INFO,
+    RiskLevel.MEDIUM: Severity.WARNING,
+    RiskLevel.HIGH: Severity.CRITICAL,
+}
+
+
+class TriggerKind(StrEnum):
+    """What kind of signal a policy reacts to."""
+
+    INCIDENT_OPENED = "incident_opened"
+    MONITORING_EVENT = "monitoring_event"
+
+
+class RunStatus(StrEnum):
+    """Where an automation run sits in its lifecycle.
+
+    The full lifecycle:
+
+        PENDING_APPROVAL -> APPROVED -> EXECUTING -> SUCCEEDED / FAILED
+
+    with the three terminal branches that stop a run without executing it:
+
+        PENDING_APPROVAL -> REJECTED   (a human said no)
+        PENDING_APPROVAL -> EXPIRED    (no decision before the TTL ran out)
+        PENDING_APPROVAL|APPROVED|EXECUTING -> CANCELLED (human abort)
+
+    `APPROVED` is deliberately not terminal: approval grants the *right* to
+    execute, but a separate explicit step performs the execution. Nothing in
+    the system moves a run from `APPROVED` to `EXECUTING` on its own.
+    """
+
+    PENDING_APPROVAL = "pending_approval"
+    APPROVED = "approved"
+    EXECUTING = "executing"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    REJECTED = "rejected"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+
+
+#: Transitions the approval/execution service is allowed to perform.
+#:
+#: Anything not listed here is refused, which is what makes duplicate
+#: approvals, double execution and "execute an expired request" impossible by
+#: construction rather than by convention.
+RUN_TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
+    RunStatus.PENDING_APPROVAL: frozenset(
+        {RunStatus.APPROVED, RunStatus.REJECTED, RunStatus.EXPIRED, RunStatus.CANCELLED}
+    ),
+    RunStatus.APPROVED: frozenset({RunStatus.EXECUTING, RunStatus.CANCELLED}),
+    RunStatus.EXECUTING: frozenset(
+        {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
+    ),
+    RunStatus.SUCCEEDED: frozenset(),
+    RunStatus.FAILED: frozenset(),
+    RunStatus.REJECTED: frozenset(),
+    RunStatus.CANCELLED: frozenset(),
+    RunStatus.EXPIRED: frozenset(),
+}
+
+#: Statuses in which a run is still going to be decided or executed. Used for
+#: duplicate-trigger suppression: while one of these exists for a policy and a
+#: trigger reference, a new signal for the same pair does not create a second
+#: run (it would only produce a duplicate approval queue entry).
+RUN_ACTIVE_STATUSES: frozenset[RunStatus] = frozenset(
+    {RunStatus.PENDING_APPROVAL, RunStatus.APPROVED, RunStatus.EXECUTING}
+)
+
+#: Statuses from which nothing ever happens again. A run in a terminal status
+#: can be read, but no transition, approval or execution will ever touch it.
+RUN_TERMINAL_STATUSES: frozenset[RunStatus] = frozenset(
+    {
+        RunStatus.SUCCEEDED,
+        RunStatus.FAILED,
+        RunStatus.REJECTED,
+        RunStatus.CANCELLED,
+        RunStatus.EXPIRED,
+    }
+)
+
+
+class NotificationCategory(StrEnum):
+    """What a notification is about."""
+
+    AUTOMATION = "automation"
+    APPROVAL = "approval"
+    INCIDENT = "incident"
+    MONITORING = "monitoring"
+    SYSTEM = "system"
+
+
+class AuditOutcome(StrEnum):
+    """How the audited operation ended."""
+
+    OK = "ok"
+    ERROR = "error"
+    DENIED = "denied"
+
+
+#: The complete outcome vocabulary, used by the API to validate filters.
+AUDIT_OUTCOMES: frozenset[AuditOutcome] = frozenset(
+    {AuditOutcome.OK, AuditOutcome.ERROR, AuditOutcome.DENIED}
+)
+
+
+#: Three-level severity ordering for events (info < warning < critical).
+SEVERITY_RANK: dict[Severity, int] = {
+    Severity.INFO: 0,
+    Severity.WARNING: 1,
+    Severity.CRITICAL: 2,
+}

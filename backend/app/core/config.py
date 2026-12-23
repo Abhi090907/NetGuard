@@ -117,6 +117,15 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
 
+    # --- automation (Phase 6) ---------------------------------------------
+    # The automation engine is OFF by default. Enabling it only activates
+    # *proposal* of predefined, simulated actions against enabled policies;
+    # nothing executes without an explicit approval AND an explicit execution
+    # call. External channels are never used in Phase 6.
+    automation_engine_enabled: bool = False
+    # How long an approval request stays open before it is EXPIRED.
+    automation_approval_ttl_seconds: int = Field(default=900, ge=60, le=86_400)
+
     # --- http --------------------------------------------------------------
     # Declared as a plain string because pydantic-settings tries to JSON-decode
     # list fields from the environment, which makes `a,b` a hard failure.
@@ -230,6 +239,25 @@ class Settings(BaseSettings):
         instead of comparing strings at call sites.
         """
         return self.monitoring_mode == "simulated"
+
+    @property
+    def automation_blocker(self) -> str | None:
+        """Why the automation engine is not active, or None if it is.
+
+        Like `monitoring_blocker`, the refusal reason is produced once here and
+        surfaced verbatim by the API so the UI never re-words a safety rule.
+        """
+        if not self.automation_engine_enabled:
+            return (
+                "automation engine is disabled; set AUTOMATION_ENGINE_ENABLED=true to "
+                "let enabled policies propose actions (approval and explicit "
+                "execution are still required for every action)"
+            )
+        return None
+
+    @property
+    def automation_allowed(self) -> bool:
+        return self.automation_blocker is None
 
     @property
     def database_url_safe(self) -> str:

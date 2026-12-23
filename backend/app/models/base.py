@@ -10,6 +10,8 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from app.core.timeutil import utcnow
+
 
 class Base(DeclarativeBase):
     """Single declarative base for every NetGuard model."""
@@ -53,16 +55,24 @@ class UUIDPrimaryKeyMixin:
 
 
 class TimestampMixin:
-    """Creation and modification bookkeeping in UTC."""
+    """Creation and modification bookkeeping in UTC.
+
+    The Python-side `default` gives ORM writes microsecond precision (SQLite's
+    `CURRENT_TIMESTAMP` server default is second-granular, which makes rows
+    created in quick succession unorderable); the server default still covers
+    raw-SQL inserts on every backend.
+    """
 
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True),
         nullable=False,
+        default=utcnow,
         server_default=sa.func.now(),
     )
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True),
         nullable=False,
+        default=utcnow,
         server_default=sa.func.now(),
         onupdate=sa.func.now(),
     )
